@@ -58,6 +58,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "email and pull_date are required" }, { status: 400 });
   }
 
+  try {
   const lead = await getLeadByEmail(body.email);
 
   const reportId = await createCreditReport({
@@ -112,4 +113,9 @@ export async function POST(req: NextRequest) {
     accountsCreated: accountIds.length,
     inquiriesCreated: inquiryIds.length,
   });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error("[ingest-report]", message);
+    return NextResponse.json({ error: message }, { status: 500 });
+  }
 }
