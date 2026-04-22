@@ -1,0 +1,19 @@
+@import "tailwindcss";
+
+@theme {
+  --color-bg: #0a0a0a;
+  --color-surface: #1c1c1c;
+  --color-fg: #ededed;
+  --color-muted: #8a8a8a;
+  --color-accent: #c8f135;
+  --color-negative: #ef4444;
+
+  --font-headline: var(--font-bebas), sans-serif;
+  --font-body: var(--font-syne), sans-serif;
+  --font-mono: var(--font-dm-mono), monospace;
+}
+
+html, body {
+  background: var(--color-bg);
+  color: var(--color-fg);
+}
