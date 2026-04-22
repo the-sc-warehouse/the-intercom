@@ -5,6 +5,7 @@ import {
   getReportsByLead,
   getAccountsByIds,
   getInquiriesByIds,
+  getAllViolations,
   type Account,
   type Violation,
 } from "@/lib/airtable";
@@ -637,20 +638,20 @@ export async function GET(
   const report = reports.find((r) => r.id === id);
   if (!report) return new Response("Report not found", { status: 404 });
 
-  const [accounts, inquiries] = await Promise.all([
+  const [accounts, inquiries, violations] = await Promise.all([
     getAccountsByIds(report.accountIds),
     getInquiriesByIds(report.inquiryIds),
+    getAllViolations(),
   ]);
-  const violations: Violation[] = [];
 
   const grouped = groupByCreditor(accounts);
   const openCount = [...grouped.entries()].filter(([, a]) => !a.some(x => x.negativeReason)).length;
   const derogCount = [...grouped.entries()].filter(([, a]) => a.some(x => x.negativeReason && x.negativeReason !== "Collection")).length;
   const collCount = [...grouped.entries()].filter(([, a]) => a.some(x => x.negativeReason === "Collection" || x.accountType === "Collection")).length;
 
-  const p1 = violations.filter(v => (v.violationDescription ?? "").includes("P1")).length;
-  const p2 = violations.filter(v => (v.violationDescription ?? "").includes("P2")).length;
-  const p3 = violations.filter(v => (v.violationDescription ?? "").includes("P3")).length;
+  const p1 = violations.filter(v => (v.violationDescription ?? "").includes("/P1]")).length;
+  const p2 = violations.filter(v => (v.violationDescription ?? "").includes("/P2]")).length;
+  const p3 = violations.filter(v => (v.violationDescription ?? "").includes("/P3]")).length;
 
   const html = generateHTML({
     clientName: lead.leadName ?? session.user.email ?? "Client",

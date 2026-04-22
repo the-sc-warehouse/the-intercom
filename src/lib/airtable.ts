@@ -169,6 +169,21 @@ export async function getPiiIssuesByIds(recordIds: string[]): Promise<PiiIssue[]
   }));
 }
 
+export async function getAllViolations(): Promise<Violation[]> {
+  const records = await getBase()("Violations").select().all();
+  return records.map((r) => ({
+    id: r.id,
+    violationId: str(r.get("Violation ID")),
+    violationType: str(r.get("Violation Type")),
+    violationDescription: str(r.get("Violation Description")),
+    violatingParty: str(r.get("Violating Party")),
+    violationStatus: str(r.get("Violation Status")),
+    dateIdentified: str(r.get("Date Identified")),
+    statuteReference: str(r.get("Statute Reference")),
+    violationNotes: str(r.get("Violation Notes")),
+  }));
+}
+
 export async function getViolationsByIds(recordIds: string[]): Promise<Violation[]> {
   if (!recordIds.length) return [];
   const records = await getBase()("Violations")
