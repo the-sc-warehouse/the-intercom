@@ -217,3 +217,103 @@ export async function getLeadByEmail(email: string) {
     leadStatus: str(r.get("Lead Status")),
   };
 }
+
+function chunk<T>(arr: T[], n: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < arr.length; i += n) out.push(arr.slice(i, i + n));
+  return out;
+}
+
+export async function createCreditReport(data: {
+  leadId: string | null;
+  pullDate: string;
+  reportSource: string;
+  tuScore: number | null;
+  exScore: number | null;
+  eqScore: number | null;
+}): Promise<string> {
+  const fields: Record<string, unknown> = {
+    "Pull Date": data.pullDate,
+    "Report Source": data.reportSource,
+    "Report Status": "Pending Review",
+  };
+  if (data.leadId) fields["Lead"] = [data.leadId];
+  if (data.tuScore != null) fields["TransUnion Score"] = data.tuScore;
+  if (data.exScore != null) fields["Experian Score"] = data.exScore;
+  if (data.eqScore != null) fields["Equifax Score"] = data.eqScore;
+
+  const created = await getBase()("Credit Reports").create([{ fields }]);
+  return created[0].id;
+}
+
+export type AccountInput = {
+  accountName: string | null;
+  creditorName: string | null;
+  accountNumber: string | null;
+  accountType: string | null;
+  accountStatus: string | null;
+  balance: number | null;
+  dateOpened: string | null;
+  dateLastActivity: string | null;
+  bureau: string | null;
+  negativeReason: string | null;
+  creditReportId: string;
+};
+
+export async function createAccounts(accounts: AccountInput[]): Promise<string[]> {
+  if (!accounts.length) return [];
+  const ids: string[] = [];
+  for (const batch of chunk(accounts, 10)) {
+    const created = await getBase()("Accounts").create(
+      batch.map((a) => ({
+        fields: {
+          "Account Name": a.accountName ?? "",
+          ...(a.creditorName ? { "Creditor Name": a.creditorName } : {}),
+          ...(a.accountNumber ? { "Account Number": a.accountNumber } : {}),
+          ...(a.accountType ? { "Account Type": a.accountType } : {}),
+          ...(a.accountStatus ? { "Account Status": a.accountStatus } : {}),
+          ...(a.balance != null ? { "Balance": a.balance } : {}),
+          ...(a.dateOpened ? { "Date Opened": a.dateOpened } : {}),
+          ...(a.dateLastActivity ? { "Date of Last Activity": a.dateLastActivity } : {}),
+          ...(a.bureau ? { "Bureau": a.bureau } : {}),
+          ...(a.negativeReason ? { "Negative Reason": a.negativeReason } : {}),
+          "Credit Report": [a.creditReportId],
+        },
+      }))
+    );
+    ids.push(...created.map((r) => r.id));
+  }
+  return ids;
+}
+
+export type InquiryInput = {
+  inquiryName: string | null;
+  creditorName: string | null;
+  inquiryDate: string | null;
+  bureau: string | null;
+  inquiryType: string | null;
+  inquiryStatus: string | null;
+  creditReportId: string;
+};
+
+export async function createInquiries(inquiries: InquiryInput[]): Promise<string[]> {
+  if (!inquiries.length) return [];
+  const ids: string[] = [];
+  for (const batch of chunk(inquiries, 10)) {
+    const created = await getBase()("Inquiries").create(
+      batch.map((q) => ({
+        fields: {
+          "Inquiry Name": q.inquiryName ?? "",
+          ...(q.creditorName ? { "Creditor Name": q.creditorName } : {}),
+          ...(q.inquiryDate ? { "Inquiry Date": q.inquiryDate } : {}),
+          ...(q.bureau ? { "Bureau": q.bureau } : {}),
+          ...(q.inquiryType ? { "Inquiry Type": q.inquiryType } : {}),
+          ...(q.inquiryStatus ? { "Inquiry Status": q.inquiryStatus } : {}),
+          "Credit Report": [q.creditReportId],
+        },
+      }))
+    );
+    ids.push(...created.map((r) => r.id));
+  }
+  return ids;
+}
