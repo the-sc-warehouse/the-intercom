@@ -77,23 +77,123 @@ function renderOpenAccountsRows(groups: Map<string, Account[]>) {
   return rows.join("\n");
 }
 
-function renderDerogatoryBars(groups: Map<string, Account[]>) {
+function getViolationForCreditor(creditor: string, violations: Violation[]) {
+  const c = creditor.toLowerCase();
+  return violations.find(v => (v.violatingParty ?? "").toLowerCase().includes(c.slice(0, 8)));
+}
+
+function violationImpact(v: Violation | undefined, balance: number): number {
+  if (!v) return 25;
+  const desc = v.violationDescription ?? "";
+  const isP1 = desc.includes("/P1]");
+  const isP3 = desc.includes("/P3]");
+  const base = isP1 ? 70 : isP3 ? 15 : 40;
+  const balBonus = balance > 10000 ? 25 : balance > 3000 ? 15 : balance > 500 ? 5 : 0;
+  return Math.min(95, base + balBonus);
+}
+
+function renderDerogatoryBars(groups: Map<string, Account[]>, violations: Violation[]) {
   const bars: string[] = [];
+  const derog: Array<{ creditor: string; accts: Account[]; impact: number }> = [];
   for (const [creditor, accts] of groups) {
     if (!accts.some(a => a.negativeReason && a.negativeReason !== "Collection")) continue;
+    const balance = Math.max(...accts.map(a => a.balance ?? 0));
+    const v = getViolationForCreditor(creditor, violations);
+    derog.push({ creditor, accts, impact: violationImpact(v, balance) });
+  }
+  derog.sort((a, b) => b.impact - a.impact);
+  for (const { creditor, accts, impact } of derog) {
     const sample = accts[0];
     const reason = sample.negativeReason ?? "Derogatory";
-    const bal = accts.reduce((s, a) => s + (a.balance ?? 0), 0) / accts.length;
+    const balance = Math.max(...accts.map(a => a.balance ?? 0));
+    const v = getViolationForCreditor(creditor, violations);
+    const note = v ? (v.violationDescription ?? "").split("\n\n")[1] ?? v.violationDescription ?? "" : `Opened ${fmtDate(sample.dateOpened)}.`;
+    const cls = impact >= 70 ? "hi" : "md";
     bars.push(`<div class="impact-bar">
       <div class="impact-bar-head">
-        <div class="impact-bar-title">${creditor}<small>${reason} · ${fmtMoney(bal)} balance</small></div>
-        <div class="impact-bar-num hi">—</div>
+        <div class="impact-bar-title">${creditor}<small>${reason} · ${fmtMoney(balance)} balance</small></div>
+        <div class="impact-bar-num ${cls}">${impact}</div>
       </div>
-      <div class="impact-bar-track"><div class="impact-bar-fill hi" style="width:60%;"></div></div>
-      <div class="impact-bar-note">Opened ${fmtDate(sample.dateOpened)}. ${sample.accountNotes ?? ""}</div>
+      <div class="impact-bar-track"><div class="impact-bar-fill ${cls}" style="width:${impact}%;"></div></div>
+      <div class="impact-bar-note">${note}</div>
     </div>`);
   }
   return bars.join("\n") || `<div class="impact-bar"><div class="impact-bar-note">No derogatory accounts detected.</div></div>`;
+}
+
+function renderWorkOrder(violations: Violation[]) {
+  const p1 = violations.filter(v => (v.violationDescription ?? "").includes("/P1]"));
+  const p2 = violations.filter(v => (v.violationDescription ?? "").includes("/P2]"));
+  const p3 = violations.filter(v => (v.violationDescription ?? "").includes("/P3]"));
+  const renderPhase = (label: string, color: string, items: Violation[], startNum: number) => {
+    if (!items.length) return "";
+    const rows = items.map((v, i) => {
+      const title = (v.violationDescription ?? "").split("\n\n")[0]?.replace(/\[\w+\/P\d\]\s*/, "") ?? v.violationId ?? "Action";
+      const isCollection = (v.violatingParty ?? "").toLowerCase().includes("system") ||
+        (v.violationDescription ?? "").toLowerCase().includes("collection") ||
+        (v.violationDescription ?? "").toLowerCase().includes("debt buyer");
+      const statute = v.statuteReference ?? "FCRA";
+      const fdcpaNote = isCollection ? " · FDCPA §809 (debt validation)" : "";
+      const note = v.violatingParty ? `${v.violatingParty} · ${statute}${fdcpaNote}` : `${statute}${fdcpaNote}`;
+      return `<div class="work-item">
+        <div class="work-num">${String(startNum + i).padStart(2, "0")}</div>
+        <div class="work-body">${title}<small>${note}</small></div>
+        <div class="work-pts"><b>—</b><small>pts</small></div>
+      </div>`;
+    }).join("\n");
+    return `<div class="work-phase">
+      <div class="work-phase-h ${color}">${label}</div>
+      ${rows}
+    </div>`;
+  };
+  return (
+    renderPhase("Phase I · Immediate · Biggest Bang", "red", p1, 1) +
+    renderPhase("Phase II · Short-Term", "orange", p2, p1.length + 1) +
+    renderPhase("Phase III · Medium-Term", "green", p3, p1.length + p2.length + 1)
+  ) || `<p style="font-family:'DM Mono',monospace;font-size:9px;color:var(--text-ghost);">No violations detected — no work order generated.</p>`;
+}
+
+function renderPath(tu: number | null, ex: number | null, eq: number | null, violations: Violation[]) {
+  const middle = medianScore(tu, ex, eq);
+  const gapT1 = middle ? Math.max(0, 680 - middle) : null;
+  const gapT2 = middle ? Math.max(0, 720 - middle) : null;
+  const isT1 = middle !== null && middle >= 680;
+  const p1Count = violations.filter(v => (v.violationDescription ?? "").includes("/P1]")).length;
+  const runway1 = gapT1 === 0 ? "Already T1" : p1Count > 0 ? "3–6 months" : "1–2 months";
+  const runway2 = gapT2 === 0 ? "Already T2" : "6–9 months";
+  return `<div class="path-card">
+    <div class="path-badge-lg">${isT1 ? "✓ Path A · Fundable" : "↓ Path B · Credit Repair"}</div>
+    <div class="path-h">${isT1 ? "You meet T1 threshold" : "Below T1 funding threshold"}</div>
+    <div class="path-desc">
+      Middle score <b>${middle ?? "—"}</b>${gapT1 ? ` · <b style="color:var(--red)">${gapT1} pts below T1</b>` : ""}.
+      ${p1Count} critical violation${p1Count !== 1 ? "s" : ""} to resolve before funding access.
+    </div>
+    <div class="path-target">
+      <div class="path-target-lbl">Graduation Target</div>
+      <div class="path-target-h">Path A · T1 Fundable · 680+ · &lt;30% util · &lt;3 inquiries · clean derogs</div>
+    </div>
+    <div class="path-timeline">
+      <div class="tl-cell">
+        <div class="tl-month">Month 1–2</div>
+        <div class="tl-miles">Utilization + collections resolved</div>
+        <div class="tl-score">${middle ? middle + 20 : "—"}+</div>
+      </div>
+      <div class="tl-cell">
+        <div class="tl-month">Month 3–6</div>
+        <div class="tl-miles">Derogatory disputes resolved</div>
+        <div class="tl-score">${middle ? Math.min(720, middle + 60) : "—"}+</div>
+      </div>
+      <div class="tl-cell">
+        <div class="tl-month">Month 6–9</div>
+        <div class="tl-miles">T2 target · tradeline build</div>
+        <div class="tl-score">720+</div>
+      </div>
+    </div>
+    <div class="note-inline">
+      <b>Estimated runway to T1: ${runway1} · T2: ${runway2}.</b>
+      Contingent on dispute resolution and paydown execution.
+    </div>
+  </div>`;
 }
 
 function renderCollectionsRows(groups: Map<string, Account[]>) {
@@ -174,12 +274,15 @@ function generateHTML(data: {
   p1Count: number;
   p2Count: number;
   p3Count: number;
+  workOrder: string;
+  pathSection: string;
 }) {
   const {
     clientName, pullDate, tuScore, exScore, eqScore,
     openRows, openCount, derogBars, derogCount,
     collRows, collCount, inqRows, inqCount,
     errorRows, errorCount, p1Count, p2Count, p3Count,
+    workOrder, pathSection,
   } = data;
   const middle = medianScore(tuScore, exScore, eqScore);
   const tuColor = scoreColor(tuScore);
@@ -396,6 +499,9 @@ body::before{content:'';position:fixed;inset:0;z-index:0;pointer-events:none;bac
     <a class="sb-link" data-view="inquiries"><svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4"/><path d="M13 13l-3-3"/></svg>Inquiries<span class="count orange">${inqCount}</span></a>
     <div class="sb-nav-lbl">Analysis</div>
     <a class="sb-link" data-view="errors"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/><path d="M8 5v4M8 11v0.5"/></svg>Errors<span class="count red">${errorCount}</span></a>
+    <a class="sb-link" data-view="work-order"><svg viewBox="0 0 16 16"><path d="M3 4h10M3 8h10M3 12h6"/><circle cx="14" cy="12" r="1.5"/></svg>Work Order</a>
+    <div class="sb-nav-lbl">Program</div>
+    <a class="sb-link" data-view="path"><svg viewBox="0 0 16 16"><path d="M2 13l5-10 2 4 5-5"/><circle cx="14" cy="2" r="1"/></svg>Path &amp; Runway</a>
   </nav>
   <div class="sb-footer">Funding isn't luck.<br>It's engineering.</div>
 </aside>
@@ -580,6 +686,20 @@ body::before{content:'';position:fixed;inset:0;z-index:0;pointer-events:none;bac
     <div class="err-grid" id="err-grid">${errorRows}</div>
   </section>
 
+  <!-- WORK ORDER -->
+  <section class="view" data-view="work-order">
+    <h1 class="view-title">Priority <span class="a">Work Order</span></h1>
+    <div class="view-sub">Actions sequenced for maximum score velocity. Execute top-down — Phase I first.</div>
+    ${workOrder}
+  </section>
+
+  <!-- PATH -->
+  <section class="view" data-view="path">
+    <h1 class="view-title">Path &amp; <span class="a">Runway</span></h1>
+    <div class="view-sub">Current designation and engineered route to fundable status.</div>
+    ${pathSection}
+  </section>
+
 </main>
 <script>
 const links=document.querySelectorAll('.sb-link');
@@ -661,7 +781,7 @@ export async function GET(
     eqScore: report.eqScore,
     openRows: renderOpenAccountsRows(grouped),
     openCount,
-    derogBars: renderDerogatoryBars(grouped),
+    derogBars: renderDerogatoryBars(grouped, violations),
     derogCount,
     collRows: renderCollectionsRows(grouped),
     collCount,
@@ -672,6 +792,8 @@ export async function GET(
     p1Count: p1,
     p2Count: p2,
     p3Count: p3,
+    workOrder: renderWorkOrder(violations),
+    pathSection: renderPath(report.tuScore, report.exScore, report.eqScore, violations),
   });
 
   return new Response(html, {
