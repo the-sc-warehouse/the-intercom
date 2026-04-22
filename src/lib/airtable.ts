@@ -1,4 +1,4 @@
-import Airtable from "airtable";
+import Airtable, { FieldSet } from "airtable";
 
 function getBase() {
   return new Airtable({ apiKey: process.env.AIRTABLE_API_KEY }).base(
@@ -242,7 +242,7 @@ export async function createCreditReport(data: {
   if (data.exScore != null) fields["Experian Score"] = data.exScore;
   if (data.eqScore != null) fields["Equifax Score"] = data.eqScore;
 
-  const created = await getBase()("Credit Reports").create([{ fields }]);
+  const created = await getBase()("Credit Reports").create([{ fields: fields as FieldSet }]);
   return created[0].id;
 }
 
@@ -278,7 +278,7 @@ export async function createAccounts(accounts: AccountInput[]): Promise<string[]
           ...(a.bureau ? { "Bureau": a.bureau } : {}),
           ...(a.negativeReason ? { "Negative Reason": a.negativeReason } : {}),
           "Credit Report": [a.creditReportId],
-        },
+        } as FieldSet,
       }))
     );
     ids.push(...created.map((r) => r.id));
@@ -310,7 +310,7 @@ export async function createInquiries(inquiries: InquiryInput[]): Promise<string
           ...(q.inquiryType ? { "Inquiry Type": q.inquiryType } : {}),
           ...(q.inquiryStatus ? { "Inquiry Status": q.inquiryStatus } : {}),
           "Credit Report": [q.creditReportId],
-        },
+        } as FieldSet,
       }))
     );
     ids.push(...created.map((r) => r.id));
