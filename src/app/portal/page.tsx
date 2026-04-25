@@ -704,7 +704,7 @@ export default async function PortalHome() {
       {/* Main */}
       <main className="main">
         <div className="topbar">
-          <div className="mobile-menu" onClick={() => document.getElementById("sidebar")?.classList.toggle("open")}>
+          <div className="mobile-menu" id="mobile-menu-btn">
             <svg viewBox="0 0 16 16"><line x1="2" y1="4" x2="14" y2="4"/><line x1="2" y1="8" x2="14" y2="8"/><line x1="2" y1="12" x2="14" y2="12"/></svg>
           </div>
           <div className="breadcrumb">Portal / <span id="crumb">{clientFirstName}</span></div>
@@ -858,6 +858,9 @@ export default async function PortalHome() {
 
       {/* Navigation script */}
       <script dangerouslySetInnerHTML={{ __html: `
+        document.getElementById('mobile-menu-btn')?.addEventListener('click', function() {
+          document.getElementById('sidebar')?.classList.toggle('open');
+        });
         const links = document.querySelectorAll('.sb-link');
         const views = document.querySelectorAll('.view');
         links.forEach(a => {
