@@ -15,6 +15,11 @@ const envSchema = z.object({
   R2_PUBLIC_URL: z.string().optional(),
   DOCUSEAL_API_KEY: z.string().min(1),
   DOCUSEAL_BASE_URL: z.string().url(),
+  // n8n webhook for MyScoreIQ report parsing
+  N8N_REPORT_WEBHOOK_URL: z.string().url().optional(),
+  N8N_WEBHOOK_SECRET: z.string().optional(),
+  // Internal API key for ingest-report endpoint
+  INTERNAL_API_KEY: z.string().min(1),
 });
 
 export const env = envSchema.parse(process.env);
