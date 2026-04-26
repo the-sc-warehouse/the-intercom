@@ -1,5 +1,6 @@
 import { auth } from "@/lib/auth";
 import { NextRequest } from "next/server";
+import { S3Client, GetObjectCommand } from "@aws-sdk/client-s3";
 import {
   getLeadByEmail,
   getReportsByLead,
@@ -8,6 +9,32 @@ import {
   type Account,
   type Inquiry,
 } from "@/lib/airtable";
+
+const r2 = new S3Client({
+  region: "auto",
+  endpoint: `https://${process.env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
+  credentials: {
+    accessKeyId: process.env.R2_ACCESS_KEY_ID!,
+    secretAccessKey: process.env.R2_SECRET_ACCESS_KEY!,
+  },
+});
+
+async function fetchR2Report(email: string, pullDate: string | null): Promise<string | null> {
+  if (!pullDate) return null;
+  try {
+    const res = await r2.send(new GetObjectCommand({
+      Bucket: process.env.R2_BUCKET!,
+      Key: `reports/${email}/${pullDate}.html`,
+    }));
+    return res.Body ? await res.Body.transformToString() : null;
+  } catch (err) {
+    const code = (err as { name?: string })?.name;
+    if (code !== "NoSuchKey") {
+      console.error("[r2] fetch failed:", err);
+    }
+    return null;
+  }
+}
 
 // ─── HELPERS ────────────────────────────────────────────────────────────────
 
@@ -347,6 +374,11 @@ export async function GET(
   const reports = await getReportsByLead(lead.id);
   const report = reports.find((r) => r.id === id);
   if (!report) return new Response("Report not found", { status: 404 });
+
+  const r2Html = await fetchR2Report(session.user.email!, report.pullDate);
+  if (r2Html) {
+    return new Response(r2Html, { headers: { "Content-Type": "text/html; charset=utf-8" } });
+  }
 
   const [accounts, inquiries] = await Promise.all([
     getAccountsByIds(report.accountIds),
