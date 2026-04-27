@@ -67,16 +67,49 @@ function bucketize(account: Account): typeof STATUS_BUCKETS[number] {
 
 function isNegative(a: Account): boolean { return Boolean(a.negativeReason); }
 
-function roundCount(accounts: Account[], match: string[]): number {
-  const set = new Set(match.map((s) => s.toLowerCase()));
-  return accounts.filter((a) => set.has((a.roundStatus ?? "").toLowerCase().trim())).length;
+// Account fingerprint used for cross-pull diffing.
+// Same fingerprint across two pulls = "same account, observed twice."
+function acctKey(a: Account): string {
+  return `${(a.creditorName ?? a.accountName ?? "").toLowerCase()}|${a.accountNumber ?? ""}|${a.bureau ?? ""}`;
 }
 
-function recentlyAddedCount(latest: Account[], previous: Account[]): number {
-  if (!previous.length) return 0;
-  const key = (a: Account) => `${(a.creditorName ?? a.accountName ?? "").toLowerCase()}|${a.accountNumber ?? ""}|${a.bureau ?? ""}`;
-  const prev = new Set(previous.map(key));
-  return latest.filter((a) => !prev.has(key(a))).length;
+type RoundCounts = {
+  verifiedUpdated: number; // present in both pulls, still negative both times (held / verified)
+  removedRepaired: number; // gone from latest OR went negative→positive
+  recentlyAdded: number;   // in latest, not in initial
+};
+
+// Computes the four round-aware counts entirely from the diff between the
+// initial pull and the latest pull. No Airtable Round Status field required —
+// if the user later wires that field via n8n, the per-account display can use
+// roundStatus directly; the dashboard counts stay correct either way.
+function computeRoundCounts(latest: Account[], initial: Account[]): RoundCounts {
+  if (!initial.length) {
+    return { verifiedUpdated: 0, removedRepaired: 0, recentlyAdded: 0 };
+  }
+  const initMap = new Map(initial.map((a) => [acctKey(a), a]));
+  const latestMap = new Map(latest.map((a) => [acctKey(a), a]));
+
+  let verifiedUpdated = 0;
+  let removedRepaired = 0;
+  let recentlyAdded = 0;
+
+  for (const [k, init] of initMap) {
+    const cur = latestMap.get(k);
+    if (!cur) {
+      // Account is gone from the latest pull — counts as a win regardless of
+      // whether it was negative or just closed.
+      removedRepaired++;
+    } else if (init.negativeReason && !cur.negativeReason) {
+      removedRepaired++;
+    } else if (init.negativeReason && cur.negativeReason) {
+      verifiedUpdated++;
+    }
+  }
+  for (const k of latestMap.keys()) {
+    if (!initMap.has(k)) recentlyAdded++;
+  }
+  return { verifiedUpdated, removedRepaired, recentlyAdded };
 }
 
 function gaugeSvg(score: number | null, label: Bureau, dateLabel: string): string {
@@ -196,9 +229,7 @@ export async function GET(
   const initialPositive = accountsForCounts.length - initialNegative;
   const remainingItems = latestAccounts.filter(isNegative).length;
 
-  const verifiedUpdated = roundCount(latestAccounts, ["verified", "updated"]);
-  const removedRepaired = roundCount(latestAccounts, ["removed", "deleted", "repaired"]);
-  const recentlyAdded = recentlyAddedCount(latestAccounts, initialAccounts);
+  const { verifiedUpdated, removedRepaired, recentlyAdded } = computeRoundCounts(latestAccounts, initialAccounts);
 
   const ghlContactSearch = lead.email
     ? `https://app.gohighlevel.com/v2/location/JIlTVRKFYNiqmZJ6oXfh/contacts/smart_list/all?search=${encodeURIComponent(lead.email)}`
@@ -319,7 +350,7 @@ export async function GET(
       </div>
 
       <div class="phase-note">
-        Verified · Updated · Removed · Repaired counters read from the optional "Round Status" field on the Accounts table. Empty Round Status reads 0 — n8n's diff-and-tag step populates these as new pulls come in.
+        Verified &amp; Updated · Removed or Repaired · Recently Added counters compute live from the diff between this client's first pull and latest pull. They start populating the moment a second report is ingested.
       </div>
 
       <div class="grid-2">

@@ -557,6 +557,30 @@ export default async function PortalHome() {
         .callout-title{font-family:'DM Mono',monospace;font-size:9px;letter-spacing:0.22em;color:var(--acid);text-transform:uppercase;margin-bottom:10px;opacity:0.75;}
         .callout-body{font-family:'DM Mono',monospace;font-size:10px;color:var(--text-dim);line-height:1.8;letter-spacing:0.04em;}
         .callout-body b{color:var(--text-bright);font-weight:400;}
+        .onboarding-card{background:rgba(255,255,255,0.025);border:1px solid var(--border-glow);border-radius:14px;padding:36px 32px;margin:8px 0 24px;position:relative;overflow:hidden;animation:fadeUp 0.4s ease both;}
+        .onboarding-card::before{content:'';position:absolute;top:0;left:0;right:0;height:1px;background:linear-gradient(90deg,transparent,rgba(200,241,53,0.4) 50%,transparent);}
+        .onboarding-eyebrow{font-family:'DM Mono',monospace;font-size:9px;letter-spacing:0.28em;color:var(--acid);text-transform:uppercase;opacity:0.7;margin-bottom:14px;}
+        .onboarding-title{font-family:'Bebas Neue',sans-serif;font-size:38px;letter-spacing:1.5px;line-height:1.1;color:var(--text-bright);margin-bottom:14px;}
+        .onboarding-title .a{color:var(--acid);}
+        .onboarding-sub{font-family:'Syne',sans-serif;font-size:14px;color:var(--text-mid);line-height:1.7;max-width:60ch;margin-bottom:32px;}
+        .onboarding-steps{list-style:none;padding:0;margin:0;display:grid;gap:14px;}
+        .onboarding-step{display:flex;gap:18px;background:rgba(0,0,0,0.2);border:1px solid var(--border-dim);border-radius:10px;padding:20px 22px;transition:border-color 0.2s,background 0.2s;}
+        .onboarding-step:hover{border-color:rgba(255,255,255,0.18);background:rgba(0,0,0,0.3);}
+        .onboarding-step-num{font-family:'Bebas Neue',sans-serif;font-size:30px;letter-spacing:1px;color:var(--acid);opacity:0.8;flex-shrink:0;line-height:1;width:38px;}
+        .onboarding-step-body{flex:1;}
+        .onboarding-step-title{font-family:'Syne',sans-serif;font-size:15px;font-weight:700;color:var(--text-bright);margin-bottom:6px;}
+        .onboarding-step-desc{font-family:'DM Mono',monospace;font-size:10px;color:var(--text-dim);line-height:1.7;letter-spacing:0.04em;margin-bottom:12px;}
+        .onboarding-step-desc b{color:var(--text-bright);font-weight:400;}
+        .onboarding-step-cta{display:inline-block;font-family:'DM Mono',monospace;font-size:9px;letter-spacing:0.18em;text-transform:uppercase;padding:9px 14px;border-radius:6px;border:1px solid rgba(200,241,53,0.3);background:rgba(200,241,53,0.06);color:var(--acid);text-decoration:none;}
+        .onboarding-step-cta:hover{background:rgba(200,241,53,0.12);}
+        .onboarding-step-pending{display:inline-block;font-family:'DM Mono',monospace;font-size:8px;letter-spacing:0.22em;color:var(--text-ghost);text-transform:uppercase;padding:8px 12px;border:1px dashed rgba(255,255,255,0.1);border-radius:6px;}
+        .onboarding-foot{margin-top:28px;padding-top:20px;border-top:1px solid var(--border-dim);font-family:'DM Mono',monospace;font-size:9px;color:var(--text-dim);letter-spacing:0.04em;}
+        .onboarding-foot a{color:var(--acid);opacity:0.85;text-decoration:none;}
+        .onboarding-foot a:hover{opacity:1;}
+        .onboarding-nudge{margin-top:24px;background:rgba(200,241,53,0.04);border:1px solid rgba(200,241,53,0.18);border-left:2px solid var(--acid);border-radius:0 10px 10px 0;padding:14px 18px;}
+        .onboarding-nudge-eyebrow{font-family:'DM Mono',monospace;font-size:8px;letter-spacing:0.22em;color:var(--acid);text-transform:uppercase;opacity:0.75;margin-bottom:6px;}
+        .onboarding-nudge-body{font-family:'DM Mono',monospace;font-size:10px;color:var(--text-dim);line-height:1.7;letter-spacing:0.04em;}
+        .onboarding-nudge-body b{color:var(--text-bright);font-weight:400;}
         .sim-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px;}
         .sim-card{background:rgba(255,255,255,0.025);border:1px solid var(--border-glow);border-radius:10px;padding:24px;position:relative;overflow:hidden;animation:fadeUp 0.3s ease both;}
         .sim-card::before{content:'';position:absolute;top:0;left:0;right:0;height:1px;background:linear-gradient(90deg,transparent,rgba(255,255,255,0.12) 50%,transparent);}
@@ -732,11 +756,61 @@ export default async function PortalHome() {
             <>
               <ScoreDashboard report={latest} previousReport={previous} />
               {reports.length > 1 && <RoundHistory reports={reports} />}
+              {reports.length === 1 && (
+                <div className="onboarding-nudge">
+                  <div className="onboarding-nudge-eyebrow">Next pull due</div>
+                  <div className="onboarding-nudge-body">
+                    Your file is being reviewed. We&apos;ll reach out within 24 hours.
+                    Re-pull in <b>30 days</b> so we can measure progress.
+                  </div>
+                </div>
+              )}
             </>
           ) : (
-            <div className="callout">
-              <div className="callout-title">No Reports Yet</div>
-              <div className="callout-body">Upload your MyScoreIQ report in the Upload Files section to get started.</div>
+            <div className="onboarding-card">
+              <div className="onboarding-eyebrow">Welcome to your portal</div>
+              <h2 className="onboarding-title">
+                You&apos;re three steps from a <span className="a">funding plan.</span>
+              </h2>
+              <p className="onboarding-sub">
+                We can&apos;t score your file until we see it. Pull your tri-bureau report,
+                upload it here, and we&apos;ll send back your tier, gaps, and runway within 24 hours.
+              </p>
+
+              <ol className="onboarding-steps">
+                <li className="onboarding-step">
+                  <span className="onboarding-step-num">01</span>
+                  <div className="onboarding-step-body">
+                    <div className="onboarding-step-title">Pull your tri-bureau report</div>
+                    <div className="onboarding-step-desc">$1 trial through MyScoreIQ — gives all three bureaus + scores in one PDF.</div>
+                    <a className="onboarding-step-cta" href="https://myusn.link/EH61SK" target="_blank" rel="noopener">
+                      Pull report — $1 →
+                    </a>
+                  </div>
+                </li>
+                <li className="onboarding-step">
+                  <span className="onboarding-step-num">02</span>
+                  <div className="onboarding-step-body">
+                    <div className="onboarding-step-title">Upload the PDF here</div>
+                    <div className="onboarding-step-desc">Scroll to <b>Upload Files</b> in the sidebar (or click below) and drop the PDF. Encrypted in transit.</div>
+                    <a className="onboarding-step-cta" href="#upload" onClick={undefined}>
+                      Jump to upload →
+                    </a>
+                  </div>
+                </li>
+                <li className="onboarding-step">
+                  <span className="onboarding-step-num">03</span>
+                  <div className="onboarding-step-body">
+                    <div className="onboarding-step-title">We review &amp; reach out</div>
+                    <div className="onboarding-step-desc">Within 24 hours we&apos;ll email your tier, the items blocking funding, and your strategy call link.</div>
+                    <span className="onboarding-step-pending">Awaiting your upload</span>
+                  </div>
+                </li>
+              </ol>
+
+              <div className="onboarding-foot">
+                Have questions? Email <a href="mailto:support@equilance.co">support@equilance.co</a>
+              </div>
             </div>
           )}
         </section>
