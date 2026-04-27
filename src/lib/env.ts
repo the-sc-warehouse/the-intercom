@@ -22,6 +22,8 @@ const envSchema = z.object({
   INTERNAL_API_KEY: z.string().min(1),
   // Public portal URL used in transactional emails (defaults to AUTH_URL if unset)
   PORTAL_URL: z.string().url().optional(),
+  // Comma-separated email allowlist for /admin/* routes
+  ADMIN_EMAILS: z.string().optional(),
 });
 
 export const env = envSchema.parse(process.env);

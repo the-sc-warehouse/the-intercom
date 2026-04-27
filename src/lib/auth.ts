@@ -45,6 +45,12 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
   callbacks: {
     session({ session, user }) {
       if (user?.id) session.user.id = user.id;
+      const admins = (process.env.ADMIN_EMAILS ?? "")
+        .split(",")
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean);
+      const email = (user?.email ?? session.user?.email ?? "").toLowerCase();
+      session.user.role = email && admins.includes(email) ? "admin" : "client";
       return session;
     },
   },

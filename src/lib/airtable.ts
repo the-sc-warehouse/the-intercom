@@ -35,6 +35,9 @@ export type Account = {
   negativeReason: string | null;
   accountNotes: string | null;
   creditReportIds: string[];
+  // Optional round-aware status populated by n8n diff-and-tag step.
+  // Drives the Verified/Updated/Removed/Repaired buckets in admin views.
+  roundStatus: string | null;
 };
 
 export type Inquiry = {
@@ -132,6 +135,7 @@ export async function getAccountsByIds(recordIds: string[]): Promise<Account[]> 
     negativeReason: str(r.get("Negative Reason")),
     accountNotes: str(r.get("Account Notes")),
     creditReportIds: ids(r.get("Credit Report")),
+    roundStatus: str(r.get("Round Status")),
   }));
 }
 
@@ -202,12 +206,16 @@ export async function getViolationsByIds(recordIds: string[]): Promise<Violation
   }));
 }
 
-export async function getLeadByEmail(email: string) {
-  const records = await getBase()("Leads")
-    .select({ filterByFormula: `{Email} = "${email}"`, maxRecords: 1 })
-    .all();
-  if (!records.length) return null;
-  const r = records[0];
+export type Lead = {
+  id: string;
+  leadId: string | null;
+  leadName: string | null;
+  email: string | null;
+  phone: string | null;
+  leadStatus: string | null;
+};
+
+function leadFromRecord(r: { id: string; get: (f: string) => unknown }): Lead {
   return {
     id: r.id,
     leadId: str(r.get("Lead ID")),
@@ -216,6 +224,45 @@ export async function getLeadByEmail(email: string) {
     phone: str(r.get("Phone")),
     leadStatus: str(r.get("Lead Status")),
   };
+}
+
+export async function getLeadByEmail(email: string): Promise<Lead | null> {
+  const records = await getBase()("Leads")
+    .select({ filterByFormula: `{Email} = "${email}"`, maxRecords: 1 })
+    .all();
+  if (!records.length) return null;
+  return leadFromRecord(records[0]);
+}
+
+export async function getLeadById(id: string): Promise<Lead | null> {
+  try {
+    return leadFromRecord(await getBase()("Leads").find(id));
+  } catch {
+    return null;
+  }
+}
+
+// Lead Status values that mean a Lead has graduated past intake.
+// Anything not in this set is treated as a pre-conversion lead.
+const CLIENT_STATUSES = new Set([
+  "Active",
+  "Onboarding",
+  "Service Started",
+  "Active Dispute",
+  "Completed",
+  "On Hold",
+  "Ebook Buyer",
+]);
+
+export async function getAllLeads(): Promise<Lead[]> {
+  const records = await getBase()("Leads")
+    .select({ sort: [{ field: "Lead Name", direction: "asc" }] })
+    .all();
+  return records.map(leadFromRecord);
+}
+
+export function isClientStatus(status: string | null): boolean {
+  return Boolean(status && CLIENT_STATUSES.has(status));
 }
 
 export async function upsertLeadByEmail(input: {
