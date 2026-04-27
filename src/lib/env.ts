@@ -24,6 +24,12 @@ const envSchema = z.object({
   PORTAL_URL: z.string().url().optional(),
   // Comma-separated email allowlist for /admin/* routes
   ADMIN_EMAILS: z.string().optional(),
+  // GHL Private Integration Token (Settings → Private Integrations → Create New)
+  GHL_API_KEY: z.string().optional(),
+  // GHL location ID — already known, defaults if unset
+  GHL_LOCATION_ID: z.string().optional(),
+  // Shared secret to authenticate inbound /api/ghl/contact-webhook calls
+  GHL_WEBHOOK_SECRET: z.string().optional(),
 });
 
 export const env = envSchema.parse(process.env);

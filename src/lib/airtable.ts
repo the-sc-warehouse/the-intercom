@@ -213,6 +213,8 @@ export type Lead = {
   email: string | null;
   phone: string | null;
   leadStatus: string | null;
+  // GHL linkage — populated when the GHL sync finds/creates a matching Contact
+  ghlContactId: string | null;
 };
 
 function leadFromRecord(r: { id: string; get: (f: string) => unknown }): Lead {
@@ -223,6 +225,7 @@ function leadFromRecord(r: { id: string; get: (f: string) => unknown }): Lead {
     email: str(r.get("Email")),
     phone: str(r.get("Phone")),
     leadStatus: str(r.get("Lead Status")),
+    ghlContactId: str(r.get("GHL Contact ID")),
   };
 }
 
@@ -248,17 +251,46 @@ export async function createLead(input: {
   phone?: string | null;
   status?: string | null;
   source?: string | null;
+  ghlContactId?: string | null;
 }): Promise<string> {
   const fields: Record<string, unknown> = {
     "Lead Name": input.name,
     "Lead Status": input.status ?? "New",
   };
-  if (input.email)  fields["Email"]  = input.email;
-  if (input.phone)  fields["Phone"]  = input.phone;
-  if (input.source) fields["Source"] = input.source;
+  if (input.email)        fields["Email"]            = input.email;
+  if (input.phone)        fields["Phone"]            = input.phone;
+  if (input.source)       fields["Source"]           = input.source;
+  if (input.ghlContactId) fields["GHL Contact ID"]   = input.ghlContactId;
 
   const created = await getBase()("Leads").create([{ fields: fields as FieldSet }]);
   return created[0].id;
+}
+
+export async function updateLead(id: string, fields: Record<string, unknown>): Promise<void> {
+  await getBase()("Leads").update([{ id, fields: fields as FieldSet }]);
+}
+
+// Maps GHL tag → Airtable Lead Status. First tag we recognize wins.
+const TAG_TO_STATUS: Array<[string, string]> = [
+  ["client-active",      "Active"],
+  ["client-onboarding",  "Onboarding"],
+  ["client-completed",   "Completed"],
+  ["client-on-hold",     "On Hold"],
+  ["lead-hot",           "Hot"],
+  ["lead-qualified",     "Qualified"],
+  ["lead-converted",     "Converted"],
+  ["lead-unqualified",   "Unqualified"],
+  ["lead-archived",      "Archived"],
+  ["website-lead",       "New"],
+];
+
+export function statusFromGhlTags(tags: string[] | undefined): string | null {
+  if (!tags?.length) return null;
+  const lower = tags.map((t) => t.toLowerCase());
+  for (const [tag, status] of TAG_TO_STATUS) {
+    if (lower.includes(tag)) return status;
+  }
+  return null;
 }
 
 // Lead Status values that mean a Lead has graduated past intake.
