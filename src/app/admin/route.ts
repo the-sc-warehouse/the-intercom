@@ -1,30 +1,131 @@
 import { auth } from "@/lib/auth";
 import {
   getAllLeads,
+  getAllCreditReports,
+  getAllPurchases,
   isClientStatus,
   type Lead,
+  type CreditReport,
+  type Purchase,
 } from "@/lib/airtable";
 
-const GHL_LOC = "JIlTVRKFYNiqmZJ6oXfh";
+const GHL_LOC           = "JIlTVRKFYNiqmZJ6oXfh";
 const GHL_CONTACTS      = `https://app.gohighlevel.com/v2/location/${GHL_LOC}/contacts/smart_list/all`;
 const GHL_CONVERSATIONS = `https://app.gohighlevel.com/v2/location/${GHL_LOC}/conversations/conversations`;
 const GHL_TASKS         = `https://app.gohighlevel.com/v2/location/${GHL_LOC}/contacts/manage/tasks`;
 const GHL_CALENDARS     = `https://app.gohighlevel.com/v2/location/${GHL_LOC}/calendars`;
 const GHL_PIPELINES     = `https://app.gohighlevel.com/v2/location/${GHL_LOC}/opportunities`;
+const GHL_PAYMENTS      = `https://app.gohighlevel.com/v2/location/${GHL_LOC}/payments/orders`;
+
+// ─── HELPERS ────────────────────────────────────────────────────────────────
+
+function fmtDate(iso: string | null): string {
+  if (!iso) return "—";
+  try { return new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }); } catch { return iso; }
+}
+
+function fmtRelative(iso: string | null): string {
+  if (!iso) return "—";
+  try {
+    const days = Math.floor((Date.now() - new Date(iso).getTime()) / 86400000);
+    if (days === 0) return "Today";
+    if (days === 1) return "1 day ago";
+    if (days < 30) return `${days} days ago`;
+    if (days < 365) return `${Math.floor(days / 30)} mo ago`;
+    return `${Math.floor(days / 365)} yr ago`;
+  } catch { return iso; }
+}
+
+function fmtMoney(cents: number): string {
+  return "$" + (cents / 100).toLocaleString("en-US", { minimumFractionDigits: 0, maximumFractionDigits: 0 });
+}
+
+function daysBetween(from: string, to: string): number {
+  return Math.floor((new Date(to).getTime() - new Date(from).getTime()) / 86400000);
+}
 
 function statusBadge(status: string | null): string {
   if (!status) return `<span class="badge badge-dim">—</span>`;
   const s = status.toLowerCase();
   const cls = ["active", "service started"].includes(s) ? "badge-green"
     : ["onboarding", "active dispute"].includes(s) ? "badge-blue"
-    : ["new", "qualified"].includes(s) ? "badge-acid"
+    : ["new", "qualified", "hot"].includes(s) ? "badge-acid"
+    : ["completed"].includes(s) ? "badge-green"
+    : ["unqualified", "in-active", "archived"].includes(s) ? "badge-red"
     : "badge-dim";
   return `<span class="badge ${cls}">${status}</span>`;
 }
 
-function clientRow(lead: Lead): string {
+function stageBar(status: string | null): string {
+  const stages = ["Intake", "Onboarding", "File Review", "Active Dispute", "Awaiting Response", "Completed"];
+  const idx = stages.findIndex((s) => s.toLowerCase() === (status ?? "").toLowerCase());
+  const pct = idx >= 0 ? Math.round(((idx + 1) / stages.length) * 100) : 0;
+  const cls = pct >= 80 ? "bar-green" : pct >= 40 ? "bar-blue" : "bar-dim";
   return `
-    <tr>
+    <div class="stage-wrap">
+      <div class="stage-bar"><div class="stage-fill ${cls}" style="width:${pct}%"></div></div>
+      <span class="stage-label">${status ?? "—"}</span>
+    </div>
+  `;
+}
+
+function flameIcons(level: number | null): string {
+  if (!level) return `<span class="td-empty-mark">—</span>`;
+  const filled = Math.min(5, Math.max(0, Math.round(level)));
+  return Array.from({ length: 5 }).map((_, i) =>
+    `<span class="flame ${i < filled ? "lit" : ""}">🔥</span>`
+  ).join("");
+}
+
+function reImportsDueLabel(latestPullIso: string | null): string {
+  if (!latestPullIso) return `<span class="reimport overdue">No pulls yet</span>`;
+  try {
+    const due = new Date(latestPullIso);
+    due.setDate(due.getDate() + 30);
+    const days = daysBetween(new Date().toISOString(), due.toISOString());
+    if (days < 0) return `<span class="reimport overdue">${Math.abs(days)} days overdue</span>`;
+    if (days <= 5) return `<span class="reimport soon">${days} days</span>`;
+    return `<span class="reimport">${days} days</span>`;
+  } catch { return "—"; }
+}
+
+function isReImportsDue(latestPullIso: string | null): boolean {
+  if (!latestPullIso) return true;
+  try {
+    const due = new Date(latestPullIso);
+    due.setDate(due.getDate() + 30);
+    return daysBetween(new Date().toISOString(), due.toISOString()) <= 5;
+  } catch { return false; }
+}
+
+// ─── DATA SHAPING ───────────────────────────────────────────────────────────
+
+type EnrichedLead = Lead & {
+  latestPullDate: string | null;
+  reportPulled: boolean;
+};
+
+function enrichLeads(leads: Lead[], reports: CreditReport[]): EnrichedLead[] {
+  // Build leadId → most-recent pull date (reports already sorted desc)
+  const latestByLead = new Map<string, string | null>();
+  for (const r of reports) {
+    for (const lid of r.leadIds) {
+      if (!latestByLead.has(lid)) latestByLead.set(lid, r.pullDate);
+    }
+  }
+  return leads.map((l) => ({
+    ...l,
+    latestPullDate: latestByLead.get(l.id) ?? null,
+    reportPulled: latestByLead.has(l.id),
+  }));
+}
+
+// ─── ROW RENDERERS ──────────────────────────────────────────────────────────
+
+function clientRow(lead: EnrichedLead): string {
+  return `
+    <tr class="row-link" data-search="${(lead.leadName ?? "").toLowerCase()} ${(lead.email ?? "").toLowerCase()}">
+      <td><input type="checkbox" class="row-check" /></td>
       <td>
         <a href="/admin/clients/${lead.id}" class="td-link">
           <div class="td-name">${lead.leadName ?? lead.email ?? "—"}</div>
@@ -32,54 +133,435 @@ function clientRow(lead: Lead): string {
         </a>
       </td>
       <td>${statusBadge(lead.leadStatus)}</td>
+      <td>${stageBar(lead.leadStatus)}</td>
+      <td>${reImportsDueLabel(lead.latestPullDate)}</td>
+      <td class="td-mono">${fmtDate(lead.latestPullDate)}</td>
       <td>${lead.phone ?? "—"}</td>
       <td><a href="/admin/clients/${lead.id}" class="action-btn">Open File →</a></td>
     </tr>
   `;
 }
 
-function leadRow(lead: Lead): string {
+function leadRow(lead: EnrichedLead): string {
+  // Interest level not on Leads schema yet — placeholder dim
   return `
-    <tr>
+    <tr class="row-link" data-search="${(lead.leadName ?? "").toLowerCase()} ${(lead.email ?? "").toLowerCase()}">
+      <td><input type="checkbox" class="row-check" /></td>
       <td>
-        <div class="td-name">${lead.leadName ?? lead.email ?? "—"}</div>
-        <div class="td-email">${lead.email ?? ""}</div>
+        <a href="/admin/clients/${lead.id}" class="td-link">
+          <div class="td-name">${lead.leadName ?? lead.email ?? "—"}</div>
+          <div class="td-email">${lead.email ?? ""}</div>
+        </a>
       </td>
+      <td>${flameIcons(null)}</td>
       <td>${statusBadge(lead.leadStatus)}</td>
+      <td>${lead.reportPulled ? `<span class="badge badge-green">Yes</span>` : `<span class="badge badge-dim">No</span>`}</td>
+      <td>${stageBar(lead.leadStatus)}</td>
       <td>${lead.phone ?? "—"}</td>
       <td><a href="/admin/clients/${lead.id}" class="action-btn">Open File →</a></td>
     </tr>
   `;
 }
+
+// ─── TAB RENDERERS ──────────────────────────────────────────────────────────
+
+function renderDashboard(opts: {
+  clients: EnrichedLead[];
+  leads: EnrichedLead[];
+  totalRevenueCents: number;
+  monthRevenueCents: number;
+  purchasesThisMonth: number;
+  reImportsDueCount: number;
+}): string {
+  const { clients, leads, totalRevenueCents, monthRevenueCents, purchasesThisMonth, reImportsDueCount } = opts;
+  const activeClients = clients.filter((c) => c.leadStatus === "Active" || c.leadStatus === "Service Started");
+  const newLeads = leads.filter((l) => l.leadStatus === "New");
+
+  return `
+    <div class="kpi-row">
+      <div class="kpi-card highlight">
+        <div class="kpi-label">Total Revenue</div>
+        <div class="kpi-value">${fmtMoney(totalRevenueCents)}</div>
+        <div class="kpi-sub">All-time · ebooks</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Month-to-Date</div>
+        <div class="kpi-value">${fmtMoney(monthRevenueCents)}</div>
+        <div class="kpi-sub">${purchasesThisMonth} order${purchasesThisMonth === 1 ? "" : "s"}</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Affiliate Sales</div>
+        <div class="kpi-value">$0</div>
+        <div class="kpi-sub">Pending integration</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Invoices Due</div>
+        <div class="kpi-value">$0</div>
+        <div class="kpi-sub"><a href="${GHL_PAYMENTS}" target="_blank" rel="noopener" class="kpi-link">View in GHL ↗</a></div>
+      </div>
+    </div>
+
+    <div class="kpi-row">
+      <div class="kpi-card">
+        <div class="kpi-label">Active Clients</div>
+        <div class="kpi-value">${activeClients.length}</div>
+        <div class="kpi-sub">of ${clients.length} total</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">New Leads</div>
+        <div class="kpi-value">${newLeads.length}</div>
+        <div class="kpi-sub">in queue</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Re-Imports Due</div>
+        <div class="kpi-value">${reImportsDueCount}</div>
+        <div class="kpi-sub">in next 5 days</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Records on file</div>
+        <div class="kpi-value">${clients.length + leads.length}</div>
+        <div class="kpi-sub">across Airtable</div>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="section">
+        <div class="section-head">
+          <div class="section-title">New Clients</div>
+          <a href="/admin?tab=clients" class="section-meta">View all (${clients.length}) →</a>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th></th><th>Name</th><th>Status</th><th>Re-Import</th><th></th></tr></thead>
+            <tbody>
+              ${clients.slice(0, 6).map((c) => `
+                <tr>
+                  <td></td>
+                  <td>
+                    <a href="/admin/clients/${c.id}" class="td-link">
+                      <div class="td-name">${c.leadName ?? c.email ?? "—"}</div>
+                      <div class="td-email">${c.email ?? ""}</div>
+                    </a>
+                  </td>
+                  <td>${statusBadge(c.leadStatus)}</td>
+                  <td>${reImportsDueLabel(c.latestPullDate)}</td>
+                  <td><a href="/admin/clients/${c.id}" class="action-btn">Open →</a></td>
+                </tr>
+              `).join("") || `<tr><td colspan="5" class="empty">No clients yet</td></tr>`}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="section-head">
+          <div class="section-title">Active Leads</div>
+          <a href="/admin?tab=leads" class="section-meta">View all (${leads.length}) →</a>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th></th><th>Name</th><th>Interest</th><th>Status</th><th></th></tr></thead>
+            <tbody>
+              ${newLeads.slice(0, 6).map((l) => `
+                <tr>
+                  <td></td>
+                  <td>
+                    <a href="/admin/clients/${l.id}" class="td-link">
+                      <div class="td-name">${l.leadName ?? l.email ?? "—"}</div>
+                      <div class="td-email">${l.email ?? ""}</div>
+                    </a>
+                  </td>
+                  <td>${flameIcons(null)}</td>
+                  <td>${statusBadge(l.leadStatus)}</td>
+                  <td><a href="/admin/clients/${l.id}" class="action-btn">Open →</a></td>
+                </tr>
+              `).join("") || `<tr><td colspan="5" class="empty">No active leads</td></tr>`}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="section">
+        <div class="section-head"><div class="section-title">Reminders</div><span class="section-meta">${reImportsDueCount} alert${reImportsDueCount === 1 ? "" : "s"}</span></div>
+        <div class="alert-list">
+          ${clients.filter((c) => isReImportsDue(c.latestPullDate)).slice(0, 5).map((c) => `
+            <div class="alert-item">
+              <div class="alert-dot orange"></div>
+              <div class="alert-text"><strong>${c.leadName ?? c.email}</strong> — re-import due ${reImportsDueLabel(c.latestPullDate).replace(/<[^>]+>/g, "")}</div>
+              <a href="/admin/clients/${c.id}" class="alert-link">Open</a>
+            </div>
+          `).join("") || `<div class="empty">No reminders</div>`}
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="section-head"><div class="section-title">Recent Messages</div><a href="${GHL_CONVERSATIONS}" target="_blank" rel="noopener" class="section-meta">Open in GHL ↗</a></div>
+        <div class="empty">Live messages stream from GHL Conversations API.<br>Pending integration — open GHL for now.</div>
+      </div>
+    </div>
+  `;
+}
+
+function filterCard(label: string, value: number, href: string, active: boolean): string {
+  return `
+    <a href="${href}" class="filter-card ${active ? "active" : ""}">
+      <div class="filter-value">${value}</div>
+      <div class="filter-label">${label}</div>
+    </a>
+  `;
+}
+
+function renderClients(clients: EnrichedLead[], filter: string): string {
+  const filtered = clients.filter((c) => {
+    if (filter === "active") return c.leadStatus === "Active" || c.leadStatus === "Service Started";
+    if (filter === "new30") return c.leadStatus === "New" || c.leadStatus === "Onboarding";
+    if (filter === "reimport") return isReImportsDue(c.latestPullDate);
+    if (filter === "completed") return c.leadStatus === "Completed";
+    if (filter === "onhold") return c.leadStatus === "On Hold";
+    if (filter === "archived") return c.leadStatus === "Archived";
+    return true;
+  });
+
+  return `
+    <div class="filter-row">
+      ${filterCard("All Clients",     clients.length,                                                        `/admin?tab=clients`,                  filter === "all" || !filter)}
+      ${filterCard("Active",          clients.filter((c) => c.leadStatus === "Active" || c.leadStatus === "Service Started").length, `/admin?tab=clients&filter=active`, filter === "active")}
+      ${filterCard("Onboarding",      clients.filter((c) => c.leadStatus === "Onboarding").length,           `/admin?tab=clients&filter=new30`,    filter === "new30")}
+      ${filterCard("Re-Imports Due",  clients.filter((c) => isReImportsDue(c.latestPullDate)).length,        `/admin?tab=clients&filter=reimport`, filter === "reimport")}
+      ${filterCard("Completed",       clients.filter((c) => c.leadStatus === "Completed").length,            `/admin?tab=clients&filter=completed`, filter === "completed")}
+      ${filterCard("On Hold",         clients.filter((c) => c.leadStatus === "On Hold").length,              `/admin?tab=clients&filter=onhold`,    filter === "onhold")}
+    </div>
+
+    <div class="toolbar">
+      <input type="search" id="search-input" class="search-input" placeholder="Search by name or email..." />
+      <div class="toolbar-actions">
+        <button class="action-btn" onclick="alert('Add Client form coming in Phase B — use GHL for now.')">+ Add Client</button>
+        <button class="action-btn ghost" disabled title="Phase C">Mass Update</button>
+        <button class="action-btn ghost" disabled title="Phase C">Quick Email</button>
+        <button class="action-btn ghost" disabled title="Phase C">Export XLS</button>
+      </div>
+    </div>
+
+    <div class="section">
+      <table id="clients-table">
+        <thead>
+          <tr>
+            <th><input type="checkbox" class="row-check" disabled /></th>
+            <th>Name</th>
+            <th>Status</th>
+            <th>Stage in Process</th>
+            <th>Re-Import</th>
+            <th>Last Pull</th>
+            <th>Phone</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>${filtered.map(clientRow).join("") || `<tr><td colspan="8" class="empty">No clients matching this filter</td></tr>`}</tbody>
+      </table>
+    </div>
+  `;
+}
+
+function renderLeads(leads: EnrichedLead[], filter: string): string {
+  const filtered = leads.filter((l) => {
+    if (filter === "new") return l.leadStatus === "New";
+    if (filter === "hot") return l.leadStatus === "Hot" || (l.reportPulled && l.leadStatus === "Qualified");
+    if (filter === "converted") return l.leadStatus === "Converted";
+    if (filter === "inactive") return l.leadStatus === "In-Active" || l.leadStatus === "Unqualified";
+    if (filter === "archived") return l.leadStatus === "Archived";
+    return true;
+  });
+
+  return `
+    <div class="filter-row">
+      ${filterCard("All Leads",   leads.length,                                                                `/admin?tab=leads`,                       filter === "all" || !filter)}
+      ${filterCard("New",         leads.filter((l) => l.leadStatus === "New").length,                          `/admin?tab=leads&filter=new`,            filter === "new")}
+      ${filterCard("Hot",         leads.filter((l) => l.leadStatus === "Hot").length,                          `/admin?tab=leads&filter=hot`,            filter === "hot")}
+      ${filterCard("Converted",   leads.filter((l) => l.leadStatus === "Converted").length,                    `/admin?tab=leads&filter=converted`,      filter === "converted")}
+      ${filterCard("In-Active",   leads.filter((l) => l.leadStatus === "In-Active" || l.leadStatus === "Unqualified").length, `/admin?tab=leads&filter=inactive`, filter === "inactive")}
+      ${filterCard("Archived",    leads.filter((l) => l.leadStatus === "Archived").length,                     `/admin?tab=leads&filter=archived`,       filter === "archived")}
+    </div>
+
+    <div class="toolbar">
+      <input type="search" id="search-input" class="search-input" placeholder="Search by name or email..." />
+      <div class="toolbar-actions">
+        <button class="action-btn" onclick="alert('Add Lead form coming in Phase B — use GHL for now.')">+ Add Lead</button>
+        <button class="action-btn ghost" disabled title="Phase C">Mass Update</button>
+        <button class="action-btn ghost" disabled title="Phase C">Quick Email</button>
+        <button class="action-btn ghost" disabled title="Phase C">Export XLS</button>
+      </div>
+    </div>
+
+    <div class="section">
+      <table id="leads-table">
+        <thead>
+          <tr>
+            <th><input type="checkbox" class="row-check" disabled /></th>
+            <th>Name</th>
+            <th>Interest</th>
+            <th>Status</th>
+            <th>Report Pulled</th>
+            <th>Current Stage</th>
+            <th>Phone</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>${filtered.map(leadRow).join("") || `<tr><td colspan="8" class="empty">No leads matching this filter</td></tr>`}</tbody>
+      </table>
+    </div>
+  `;
+}
+
+function renderMessages(subTab: string): string {
+  const tabs = [
+    { id: "all",       label: "All Messages" },
+    { id: "portal",    label: "Portal Messages" },
+    { id: "affiliate", label: "Affiliate Messages" },
+    { id: "sms",       label: "SMS Messages" },
+    { id: "emails",    label: "Sent Emails" },
+    { id: "leads",     label: "Lead Chats" },
+    { id: "alerts",    label: "Alert Notifications" },
+  ];
+
+  return `
+    <div class="comms-tabs">
+      ${tabs.map((t) =>
+        `<a href="/admin?tab=messages&sub=${t.id}" class="comms-tab ${subTab === t.id ? "active" : ""}">${t.label}</a>`
+      ).join("")}
+    </div>
+    <div class="section">
+      <div class="empty-state">
+        <div class="empty-eyebrow">Pending GHL Conversations API integration</div>
+        <h3>${tabs.find((t) => t.id === subTab)?.label ?? "All Messages"}</h3>
+        <p>Live messages stream from GHL once the API is wired up (Phase E).<br>For now, open GHL Conversations to manage threads:</p>
+        <a href="${GHL_CONVERSATIONS}" target="_blank" rel="noopener" class="empty-cta">Open GHL Conversations ↗</a>
+      </div>
+    </div>
+  `;
+}
+
+function renderTasks(): string {
+  return `
+    <div class="section">
+      <div class="empty-state">
+        <div class="empty-eyebrow">Source of truth: GHL</div>
+        <h3>Tasks &amp; Reminders</h3>
+        <p>Tasks are managed in GHL where they tie into Contacts, Pipelines, and Calendar events.<br>Open GHL Tasks to triage today's queue:</p>
+        <a href="${GHL_TASKS}" target="_blank" rel="noopener" class="empty-cta">Open GHL Tasks ↗</a>
+      </div>
+    </div>
+  `;
+}
+
+function renderAlerts(opts: {
+  clients: EnrichedLead[];
+  leads: EnrichedLead[];
+}): string {
+  const { clients, leads } = opts;
+  const reimportAlerts = clients.filter((c) => isReImportsDue(c.latestPullDate));
+  const noPullAlerts = clients.filter((c) => !c.reportPulled);
+  const staleNew = leads.filter((l) => l.leadStatus === "New").slice(0, 10);
+
+  const items: Array<{ color: string; label: string; href: string }> = [];
+  for (const c of reimportAlerts.slice(0, 8)) {
+    items.push({
+      color: "orange",
+      label: `<strong>${c.leadName ?? c.email}</strong> — re-import due ${reImportsDueLabel(c.latestPullDate).replace(/<[^>]+>/g, "")}`,
+      href: `/admin/clients/${c.id}`,
+    });
+  }
+  for (const c of noPullAlerts.slice(0, 5)) {
+    items.push({
+      color: "red",
+      label: `<strong>${c.leadName ?? c.email}</strong> — no credit report on file`,
+      href: `/admin/clients/${c.id}`,
+    });
+  }
+  for (const l of staleNew) {
+    items.push({
+      color: "blue",
+      label: `New lead: <strong>${l.leadName ?? l.email}</strong> needs follow-up`,
+      href: `/admin/clients/${l.id}`,
+    });
+  }
+
+  return `
+    <div class="section">
+      <div class="section-head"><div class="section-title">Alert Notifications</div><span class="section-meta">${items.length} active</span></div>
+      <div class="alert-list">
+        ${items.length === 0 ? `<div class="empty">No alerts — looking good.</div>` : items.map((i) => `
+          <div class="alert-item">
+            <div class="alert-dot ${i.color}"></div>
+            <div class="alert-text">${i.label}</div>
+            <a href="${i.href}" class="alert-link">Open</a>
+          </div>
+        `).join("")}
+      </div>
+    </div>
+  `;
+}
+
+// ─── MAIN ROUTE ─────────────────────────────────────────────────────────────
 
 export async function GET(request: Request) {
   const session = await auth();
   if (!session?.user?.email) return Response.redirect(new URL("/login", request.url));
   if (session.user.role !== "admin") return Response.redirect(new URL("/portal", request.url));
 
-  const tab = new URL(request.url).searchParams.get("tab") ?? "dashboard";
+  const url = new URL(request.url);
+  const tab = url.searchParams.get("tab") ?? "dashboard";
+  const filter = url.searchParams.get("filter") ?? "all";
+  const subTab = url.searchParams.get("sub") ?? "all";
 
-  const allLeads = await getAllLeads().catch((err) => {
-    console.error("[admin] getAllLeads failed:", err);
-    return [] as Lead[];
-  });
+  const [allLeadsRaw, reports, purchases] = await Promise.all([
+    getAllLeads().catch((err) => { console.error("[admin] getAllLeads:", err); return [] as Lead[]; }),
+    getAllCreditReports().catch((err) => { console.error("[admin] getAllCreditReports:", err); return [] as CreditReport[]; }),
+    getAllPurchases().catch((err) => { console.error("[admin] getAllPurchases:", err); return [] as Purchase[]; }),
+  ]);
 
+  const allLeads = enrichLeads(allLeadsRaw, reports);
   const clients = allLeads.filter((l) => isClientStatus(l.leadStatus));
   const leads = allLeads.filter((l) => !isClientStatus(l.leadStatus));
-  const activeClients = clients.filter((c) => c.leadStatus === "Active" || c.leadStatus === "Service Started");
-  const newLeads = leads.filter((l) => l.leadStatus === "New");
+
+  // Revenue
+  const totalRevenueCents = purchases.reduce((sum, p) => sum + (p.amountCents ?? 0), 0);
+  const monthAgo = new Date();
+  monthAgo.setMonth(monthAgo.getMonth() - 1);
+  const monthPurchases = purchases.filter((p) => p.paidAt && new Date(p.paidAt) >= monthAgo);
+  const monthRevenueCents = monthPurchases.reduce((sum, p) => sum + (p.amountCents ?? 0), 0);
+
+  const reImportsDueCount = clients.filter((c) => isReImportsDue(c.latestPullDate)).length;
+  const sidebarCounts = { reImportsDue: reImportsDueCount, alerts: reImportsDueCount + clients.filter((c) => !c.reportPulled).length };
+
+  let body: string;
+  if      (tab === "clients")  body = renderClients(clients, filter);
+  else if (tab === "leads")    body = renderLeads(leads, filter);
+  else if (tab === "messages") body = renderMessages(subTab);
+  else if (tab === "tasks")    body = renderTasks();
+  else if (tab === "alerts")   body = renderAlerts({ clients, leads });
+  else                         body = renderDashboard({ clients, leads, totalRevenueCents, monthRevenueCents, purchasesThisMonth: monthPurchases.length, reImportsDueCount });
+
+  const tabTitle = tab === "clients" ? "Clients"
+    : tab === "leads" ? "Leads"
+    : tab === "messages" ? "Communications Center"
+    : tab === "tasks" ? "Tasks & Reminders"
+    : tab === "alerts" ? "Alert Notifications"
+    : "Dashboard";
 
   const html = `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Admin — Equilance</title>
+  <title>${tabTitle} — Equilance Admin</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=DM+Mono:wght@400;500&family=Syne:wght@400;600;700&display=swap" rel="stylesheet">
   <style>
     :root {
       --black: #0a0a0a; --white: #f5f2eb; --acid: #c8f135;
+      --orange: #f97316; --green: #4ade80; --blue: #60a5fa; --red: #ef4444;
       --border: rgba(255,255,255,0.08);
       --text-mid: rgba(245,242,235,0.55);
       --text-dim: rgba(245,242,235,0.28);
@@ -90,69 +572,142 @@ export async function GET(request: Request) {
     html, body { background: var(--black); color: var(--white); font-family: 'Syne', sans-serif; min-height: 100vh; }
     a { color: inherit; text-decoration: none; }
 
-    .layout { display: flex; min-height: 100vh; }
-    .sidebar { width: 260px; flex-shrink: 0; background: rgba(255,255,255,0.02); border-right: 1px solid var(--border); display: flex; flex-direction: column; padding: 28px 0; position: fixed; top: 0; left: 0; bottom: 0; z-index: 10; }
-    .sb-brand { padding: 0 24px 24px; border-bottom: 1px solid var(--border); }
+    .layout { display: grid; grid-template-columns: 240px 1fr 240px; min-height: 100vh; }
+    @media (max-width: 1280px) { .layout { grid-template-columns: 240px 1fr; } .rsidebar { display: none; } }
+    @media (max-width: 900px) { .layout { grid-template-columns: 1fr; } .lsidebar { display: none; } }
+
+    .lsidebar { position: fixed; top: 0; left: 0; bottom: 0; width: 240px; background: rgba(255,255,255,0.02); border-right: 1px solid var(--border); display: flex; flex-direction: column; padding: 24px 0; z-index: 10; }
+    .sb-brand { padding: 0 22px 22px; border-bottom: 1px solid var(--border); }
     .sb-logo { font-family: 'Bebas Neue', sans-serif; font-size: 20px; letter-spacing: 0.2em; }
     .sb-logo span { color: var(--acid); }
     .sb-badge { font-family: 'DM Mono', monospace; font-size: 8px; letter-spacing: 0.22em; color: var(--acid); text-transform: uppercase; margin-top: 6px; opacity: 0.7; }
-    .sb-nav { padding: 18px 0; flex: 1; overflow-y: auto; }
-    .sb-section { font-family: 'DM Mono', monospace; font-size: 8px; letter-spacing: 0.22em; color: var(--text-ghost); text-transform: uppercase; padding: 12px 24px 6px; }
-    .sb-link { display: flex; align-items: center; justify-content: space-between; padding: 10px 24px; font-family: 'Syne', sans-serif; font-size: 13px; color: var(--text-mid); transition: background 0.15s, color 0.15s; }
+    .sb-nav { padding: 16px 0; flex: 1; overflow-y: auto; }
+    .sb-section { font-family: 'DM Mono', monospace; font-size: 8px; letter-spacing: 0.22em; color: var(--text-ghost); text-transform: uppercase; padding: 12px 22px 6px; }
+    .sb-link { display: flex; align-items: center; justify-content: space-between; padding: 9px 22px; font-family: 'Syne', sans-serif; font-size: 13px; color: var(--text-mid); transition: background 0.15s, color 0.15s; }
     .sb-link:hover { background: rgba(255,255,255,0.04); color: var(--white); }
     .sb-link.active { color: var(--acid); background: rgba(200,241,53,0.06); }
     .sb-count { font-family: 'DM Mono', monospace; font-size: 10px; color: var(--text-ghost); }
     .sb-arrow { font-family: 'DM Mono', monospace; font-size: 10px; color: var(--text-ghost); }
-    .sb-footer { padding: 16px 24px; border-top: 1px solid var(--border); }
+    .sb-footer { padding: 14px 22px; border-top: 1px solid var(--border); }
     .sb-user { font-family: 'DM Mono', monospace; font-size: 9px; color: var(--text-dim); margin-bottom: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .sb-signout { background: transparent; border: 1px solid rgba(255,255,255,0.1); color: var(--text-mid); font-family: 'DM Mono', monospace; font-size: 9px; letter-spacing: 0.18em; padding: 6px 12px; border-radius: 6px; cursor: pointer; text-transform: uppercase; }
     .sb-signout:hover { color: var(--white); border-color: rgba(255,255,255,0.2); }
 
-    .main { margin-left: 260px; padding: 32px 36px 80px; max-width: 1200px; }
-    .topbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 32px; }
-    .topbar-title { font-family: 'Bebas Neue', sans-serif; font-size: 32px; letter-spacing: 1.5px; }
+    .rsidebar { position: fixed; top: 0; right: 0; bottom: 0; width: 240px; background: rgba(255,255,255,0.015); border-left: 1px solid var(--border); padding: 24px 22px; overflow-y: auto; z-index: 5; }
+    .rs-section { margin-bottom: 22px; }
+    .rs-title { font-family: 'DM Mono', monospace; font-size: 8px; letter-spacing: 0.22em; color: var(--text-ghost); text-transform: uppercase; margin-bottom: 10px; }
+    .rs-stat { display: flex; justify-content: space-between; padding: 8px 10px; border-radius: 6px; background: rgba(255,255,255,0.02); border: 1px solid var(--border); margin-bottom: 6px; font-family: 'DM Mono', monospace; font-size: 11px; color: var(--text-mid); }
+    .rs-stat strong { color: var(--white); }
+    .rs-stat.alert { border-color: rgba(249,115,22,0.3); background: rgba(249,115,22,0.06); color: var(--orange); }
+    .rs-stat.alert strong { color: var(--orange); }
+    .rs-link { display: block; padding: 8px 10px; border-radius: 6px; font-family: 'DM Mono', monospace; font-size: 10px; letter-spacing: 0.1em; color: var(--text-mid); transition: background 0.15s; }
+    .rs-link:hover { background: rgba(255,255,255,0.04); color: var(--acid); }
 
-    .kpi-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 32px; }
-    .kpi-card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 20px; }
+    .main { grid-column: 2; padding: 28px 32px 80px; max-width: 1200px; }
+    @media (max-width: 900px) { .main { padding: 20px; } }
+    .topbar { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 28px; }
+    .topbar-title { font-family: 'Bebas Neue', sans-serif; font-size: 32px; letter-spacing: 1.5px; }
+    .topbar-meta { font-family: 'DM Mono', monospace; font-size: 9px; color: var(--text-dim); letter-spacing: 0.06em; }
+
+    .kpi-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 16px; }
+    @media (max-width: 1100px) { .kpi-row { grid-template-columns: repeat(2, 1fr); } }
+    .kpi-card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 18px; }
     .kpi-card.highlight { border-color: rgba(200,241,53,0.25); background: rgba(200,241,53,0.04); }
     .kpi-label { font-family: 'DM Mono', monospace; font-size: 9px; letter-spacing: 0.22em; color: var(--text-dim); text-transform: uppercase; margin-bottom: 8px; }
-    .kpi-value { font-family: 'Bebas Neue', sans-serif; font-size: 36px; line-height: 1; }
+    .kpi-value { font-family: 'Bebas Neue', sans-serif; font-size: 32px; line-height: 1; }
     .kpi-sub { font-family: 'DM Mono', monospace; font-size: 9px; color: var(--text-ghost); margin-top: 6px; letter-spacing: 0.06em; }
+    .kpi-link { color: var(--acid); }
 
-    .section { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 24px; margin-bottom: 20px; }
-    .section-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 18px; }
-    .section-title { font-family: 'Bebas Neue', sans-serif; font-size: 22px; letter-spacing: 1.2px; }
+    .filter-row { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; margin-bottom: 18px; }
+    @media (max-width: 1100px) { .filter-row { grid-template-columns: repeat(3, 1fr); } }
+    .filter-card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 12px; text-align: center; transition: border-color 0.15s, background 0.15s; }
+    .filter-card:hover { border-color: rgba(255,255,255,0.18); }
+    .filter-card.active { border-color: var(--acid); background: rgba(200,241,53,0.06); }
+    .filter-value { font-family: 'Bebas Neue', sans-serif; font-size: 24px; }
+    .filter-card.active .filter-value { color: var(--acid); }
+    .filter-label { font-family: 'DM Mono', monospace; font-size: 8px; letter-spacing: 0.18em; color: var(--text-dim); text-transform: uppercase; margin-top: 4px; }
+
+    .toolbar { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+    .search-input { flex: 1; max-width: 360px; background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 8px 12px; color: var(--white); font-family: 'DM Mono', monospace; font-size: 11px; }
+    .search-input:focus { outline: none; border-color: rgba(200,241,53,0.4); }
+    .toolbar-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+
+    .section { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 22px; margin-bottom: 16px; }
+    .section-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 16px; }
+    .section-title { font-family: 'Bebas Neue', sans-serif; font-size: 20px; letter-spacing: 1.2px; }
     .section-meta { font-family: 'DM Mono', monospace; font-size: 9px; letter-spacing: 0.18em; color: var(--text-dim); text-transform: uppercase; }
     .section-meta:hover { color: var(--acid); }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    @media (max-width: 1100px) { .grid-2 { grid-template-columns: 1fr; } }
 
+    .table-wrap { overflow-x: auto; }
     table { width: 100%; border-collapse: collapse; }
-    th { background: rgba(255,255,255,0.03); padding: 10px 14px; text-align: left; font-family: 'DM Mono', monospace; font-size: 9px; letter-spacing: 0.18em; color: var(--text-mid); text-transform: uppercase; border-bottom: 1px solid var(--border); }
-    td { padding: 12px 14px; border-bottom: 1px solid rgba(255,255,255,0.04); font-family: 'Syne', sans-serif; font-size: 13px; }
+    th { background: rgba(255,255,255,0.03); padding: 10px 12px; text-align: left; font-family: 'DM Mono', monospace; font-size: 9px; letter-spacing: 0.18em; color: var(--text-mid); text-transform: uppercase; border-bottom: 1px solid var(--border); white-space: nowrap; }
+    td { padding: 10px 12px; border-bottom: 1px solid rgba(255,255,255,0.04); font-family: 'Syne', sans-serif; font-size: 13px; }
     .td-link { display: block; }
     .td-link:hover .td-name { color: var(--acid); }
     .td-name { font-weight: 600; color: var(--white); }
     .td-email { font-family: 'DM Mono', monospace; font-size: 10px; color: var(--text-dim); margin-top: 2px; }
-    .empty { padding: 28px; text-align: center; color: var(--text-ghost); font-family: 'DM Mono', monospace; font-size: 10px; letter-spacing: 0.06em; }
+    .td-mono { font-family: 'DM Mono', monospace; font-size: 10px; color: var(--text-mid); }
+    .td-empty-mark { color: var(--text-ghost); font-family: 'DM Mono', monospace; }
+    .empty { padding: 20px; text-align: center; color: var(--text-ghost); font-family: 'DM Mono', monospace; font-size: 9px; letter-spacing: 0.1em; }
+    .row-check { width: 13px; height: 13px; }
 
-    .badge { display: inline-block; padding: 3px 8px; border-radius: 4px; font-family: 'DM Mono', monospace; font-size: 9px; letter-spacing: 0.1em; text-transform: uppercase; border: 1px solid; }
-    .badge-green  { color: #4ade80; border-color: rgba(74,222,128,0.4); background: rgba(74,222,128,0.06); }
-    .badge-blue   { color: #60a5fa; border-color: rgba(96,165,250,0.4); background: rgba(96,165,250,0.06); }
-    .badge-acid   { color: var(--acid); border-color: rgba(200,241,53,0.4); background: rgba(200,241,53,0.06); }
-    .badge-dim    { color: var(--text-mid); border-color: var(--border); }
+    .badge { display: inline-block; padding: 3px 8px; border-radius: 4px; font-family: 'DM Mono', monospace; font-size: 9px; letter-spacing: 0.1em; text-transform: uppercase; border: 1px solid; white-space: nowrap; }
+    .badge-green { color: var(--green); border-color: rgba(74,222,128,0.4); background: rgba(74,222,128,0.06); }
+    .badge-blue  { color: var(--blue); border-color: rgba(96,165,250,0.4); background: rgba(96,165,250,0.06); }
+    .badge-acid  { color: var(--acid); border-color: rgba(200,241,53,0.4); background: rgba(200,241,53,0.06); }
+    .badge-red   { color: var(--red); border-color: rgba(239,68,68,0.4); background: rgba(239,68,68,0.06); }
+    .badge-dim   { color: var(--text-mid); border-color: var(--border); }
 
-    .action-btn { display: inline-block; font-family: 'DM Mono', monospace; font-size: 9px; letter-spacing: 0.16em; text-transform: uppercase; padding: 6px 10px; border: 1px solid rgba(200,241,53,0.3); color: var(--acid); border-radius: 4px; }
+    .stage-wrap { min-width: 140px; }
+    .stage-bar { height: 4px; background: rgba(255,255,255,0.06); border-radius: 2px; overflow: hidden; }
+    .stage-fill { height: 100%; transition: width 0.3s; }
+    .bar-green { background: var(--green); }
+    .bar-blue  { background: var(--blue); }
+    .bar-dim   { background: rgba(255,255,255,0.18); }
+    .stage-label { display: block; font-family: 'DM Mono', monospace; font-size: 9px; color: var(--text-dim); margin-top: 4px; letter-spacing: 0.06em; }
+
+    .reimport { font-family: 'DM Mono', monospace; font-size: 11px; color: var(--text-mid); }
+    .reimport.soon { color: var(--orange); font-weight: 700; }
+    .reimport.overdue { color: var(--red); font-weight: 700; }
+
+    .flame { opacity: 0.18; font-size: 12px; }
+    .flame.lit { opacity: 1; }
+
+    .action-btn { display: inline-flex; align-items: center; font-family: 'DM Mono', monospace; font-size: 9px; letter-spacing: 0.16em; text-transform: uppercase; padding: 6px 10px; border: 1px solid rgba(200,241,53,0.3); color: var(--acid); border-radius: 4px; background: transparent; cursor: pointer; }
     .action-btn:hover { background: rgba(200,241,53,0.08); }
+    .action-btn.ghost { color: var(--text-dim); border-color: var(--border); }
+    .action-btn.ghost:hover { background: transparent; cursor: not-allowed; }
+    .action-btn[disabled] { opacity: 0.5; cursor: not-allowed; }
 
-    @media (max-width: 900px) {
-      .sidebar { display: none; }
-      .main { margin-left: 0; }
-      .kpi-row { grid-template-columns: repeat(2, 1fr); }
-    }
+    .comms-tabs { display: flex; gap: 0; border-bottom: 1px solid var(--border); margin-bottom: 18px; flex-wrap: wrap; }
+    .comms-tab { padding: 9px 16px; font-family: 'DM Mono', monospace; font-size: 9px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--text-dim); border-bottom: 2px solid transparent; }
+    .comms-tab:hover { color: var(--white); }
+    .comms-tab.active { color: var(--acid); border-bottom-color: var(--acid); }
+
+    .empty-state { padding: 48px 24px; text-align: center; }
+    .empty-eyebrow { font-family: 'DM Mono', monospace; font-size: 8px; letter-spacing: 0.22em; color: var(--acid); text-transform: uppercase; opacity: 0.6; margin-bottom: 12px; }
+    .empty-state h3 { font-family: 'Bebas Neue', sans-serif; font-size: 22px; letter-spacing: 1.2px; margin-bottom: 12px; }
+    .empty-state p { color: var(--text-mid); font-size: 13px; line-height: 1.7; margin-bottom: 20px; }
+    .empty-cta { display: inline-block; padding: 10px 18px; border: 1px solid rgba(200,241,53,0.4); border-radius: 6px; color: var(--acid); font-family: 'DM Mono', monospace; font-size: 10px; letter-spacing: 0.16em; text-transform: uppercase; }
+    .empty-cta:hover { background: rgba(200,241,53,0.08); }
+
+    .alert-list { display: flex; flex-direction: column; gap: 4px; }
+    .alert-item { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 6px; background: rgba(255,255,255,0.02); border: 1px solid var(--border); }
+    .alert-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+    .alert-dot.orange { background: var(--orange); }
+    .alert-dot.red    { background: var(--red); }
+    .alert-dot.blue   { background: var(--blue); }
+    .alert-dot.green  { background: var(--green); }
+    .alert-text { flex: 1; font-size: 12px; color: var(--text-mid); }
+    .alert-text strong { color: var(--white); }
+    .alert-link { font-family: 'DM Mono', monospace; font-size: 9px; letter-spacing: 0.16em; color: var(--acid); text-transform: uppercase; }
   </style>
 </head>
 <body>
   <div class="layout">
-    <nav class="sidebar">
+    <nav class="lsidebar">
       <div class="sb-brand">
         <div class="sb-logo">EQUIL<span>A</span>NCE</div>
         <div class="sb-badge">Admin Panel</div>
@@ -160,19 +715,19 @@ export async function GET(request: Request) {
       <div class="sb-nav">
         <div class="sb-section">Operations</div>
         <a href="/admin?tab=dashboard" class="sb-link ${tab === "dashboard" ? "active" : ""}">Dashboard</a>
-        <a href="/admin?tab=clients" class="sb-link ${tab === "clients" ? "active" : ""}">
-          Clients <span class="sb-count">${clients.length}</span>
-        </a>
-        <a href="/admin?tab=leads" class="sb-link ${tab === "leads" ? "active" : ""}">
-          Leads <span class="sb-count">${leads.length}</span>
-        </a>
+        <a href="/admin?tab=clients"   class="sb-link ${tab === "clients" ? "active" : ""}">Clients <span class="sb-count">${clients.length}</span></a>
+        <a href="/admin?tab=leads"     class="sb-link ${tab === "leads" ? "active" : ""}">Leads <span class="sb-count">${leads.length}</span></a>
+
+        <div class="sb-section">Communications</div>
+        <a href="/admin?tab=messages"  class="sb-link ${tab === "messages" ? "active" : ""}">Messages</a>
+        <a href="/admin?tab=tasks"     class="sb-link ${tab === "tasks" ? "active" : ""}">Tasks &amp; Reminders</a>
+        <a href="/admin?tab=alerts"    class="sb-link ${tab === "alerts" ? "active" : ""}">Alerts <span class="sb-count">${sidebarCounts.alerts}</span></a>
 
         <div class="sb-section">External (GHL)</div>
-        <a href="${GHL_CONTACTS}" target="_blank" rel="noopener" class="sb-link">Contacts <span class="sb-arrow">↗</span></a>
+        <a href="${GHL_CONTACTS}"      target="_blank" rel="noopener" class="sb-link">Contacts <span class="sb-arrow">↗</span></a>
         <a href="${GHL_CONVERSATIONS}" target="_blank" rel="noopener" class="sb-link">Conversations <span class="sb-arrow">↗</span></a>
-        <a href="${GHL_PIPELINES}" target="_blank" rel="noopener" class="sb-link">Pipelines <span class="sb-arrow">↗</span></a>
-        <a href="${GHL_TASKS}" target="_blank" rel="noopener" class="sb-link">Tasks <span class="sb-arrow">↗</span></a>
-        <a href="${GHL_CALENDARS}" target="_blank" rel="noopener" class="sb-link">Calendar <span class="sb-arrow">↗</span></a>
+        <a href="${GHL_PIPELINES}"     target="_blank" rel="noopener" class="sb-link">Pipelines <span class="sb-arrow">↗</span></a>
+        <a href="${GHL_CALENDARS}"     target="_blank" rel="noopener" class="sb-link">Calendar <span class="sb-arrow">↗</span></a>
 
         <div class="sb-section">Portal</div>
         <a href="/portal" class="sb-link">← Client Portal</a>
@@ -187,83 +742,46 @@ export async function GET(request: Request) {
 
     <main class="main">
       <div class="topbar">
-        <div class="topbar-title">${tab === "dashboard" ? "Dashboard" : tab === "clients" ? "Clients" : tab === "leads" ? "Leads" : "Admin"}</div>
+        <div class="topbar-title">${tabTitle}</div>
+        <div class="topbar-meta">${new Date().toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric" })}</div>
       </div>
-
-      ${tab === "dashboard" ? `
-        <div class="kpi-row">
-          <div class="kpi-card highlight">
-            <div class="kpi-label">Active Clients</div>
-            <div class="kpi-value">${activeClients.length}</div>
-            <div class="kpi-sub">of ${clients.length} total</div>
-          </div>
-          <div class="kpi-card">
-            <div class="kpi-label">All Clients</div>
-            <div class="kpi-value">${clients.length}</div>
-            <div class="kpi-sub">past intake</div>
-          </div>
-          <div class="kpi-card">
-            <div class="kpi-label">New Leads</div>
-            <div class="kpi-value">${newLeads.length}</div>
-            <div class="kpi-sub">${leads.length} total in queue</div>
-          </div>
-          <div class="kpi-card">
-            <div class="kpi-label">Records on file</div>
-            <div class="kpi-value">${allLeads.length}</div>
-            <div class="kpi-sub">across Airtable</div>
-          </div>
-        </div>
-
-        <div class="section">
-          <div class="section-head">
-            <div class="section-title">Recent Clients</div>
-            <a href="/admin?tab=clients" class="section-meta">View all (${clients.length}) →</a>
-          </div>
-          <table>
-            <thead><tr><th>Name</th><th>Status</th><th>Phone</th><th></th></tr></thead>
-            <tbody>${clients.slice(0, 8).map(clientRow).join("") || `<tr><td colspan="4" class="empty">No clients yet</td></tr>`}</tbody>
-          </table>
-        </div>
-
-        <div class="section">
-          <div class="section-head">
-            <div class="section-title">Recent Leads</div>
-            <a href="/admin?tab=leads" class="section-meta">View all (${leads.length}) →</a>
-          </div>
-          <table>
-            <thead><tr><th>Name</th><th>Status</th><th>Phone</th><th></th></tr></thead>
-            <tbody>${leads.slice(0, 8).map(leadRow).join("") || `<tr><td colspan="4" class="empty">No leads in queue</td></tr>`}</tbody>
-          </table>
-        </div>
-      ` : tab === "clients" ? `
-        <div class="kpi-row">
-          <div class="kpi-card highlight"><div class="kpi-label">Total</div><div class="kpi-value">${clients.length}</div></div>
-          <div class="kpi-card"><div class="kpi-label">Active</div><div class="kpi-value">${activeClients.length}</div></div>
-          <div class="kpi-card"><div class="kpi-label">Onboarding</div><div class="kpi-value">${clients.filter(c => c.leadStatus === "Onboarding").length}</div></div>
-          <div class="kpi-card"><div class="kpi-label">Completed</div><div class="kpi-value">${clients.filter(c => c.leadStatus === "Completed").length}</div></div>
-        </div>
-        <div class="section">
-          <table>
-            <thead><tr><th>Name</th><th>Status</th><th>Phone</th><th></th></tr></thead>
-            <tbody>${clients.map(clientRow).join("") || `<tr><td colspan="4" class="empty">No clients yet</td></tr>`}</tbody>
-          </table>
-        </div>
-      ` : tab === "leads" ? `
-        <div class="kpi-row">
-          <div class="kpi-card highlight"><div class="kpi-label">Total</div><div class="kpi-value">${leads.length}</div></div>
-          <div class="kpi-card"><div class="kpi-label">New</div><div class="kpi-value">${newLeads.length}</div></div>
-          <div class="kpi-card"><div class="kpi-label">Qualified</div><div class="kpi-value">${leads.filter(l => l.leadStatus === "Qualified").length}</div></div>
-          <div class="kpi-card"><div class="kpi-label">Converted</div><div class="kpi-value">${leads.filter(l => l.leadStatus === "Converted").length}</div></div>
-        </div>
-        <div class="section">
-          <table>
-            <thead><tr><th>Name</th><th>Status</th><th>Phone</th><th></th></tr></thead>
-            <tbody>${leads.map(leadRow).join("") || `<tr><td colspan="4" class="empty">No leads in queue</td></tr>`}</tbody>
-          </table>
-        </div>
-      ` : ""}
+      ${body}
     </main>
+
+    <aside class="rsidebar">
+      <div class="rs-section">
+        <div class="rs-title">Today</div>
+        <div class="rs-stat ${reImportsDueCount > 0 ? "alert" : ""}"><span>Re-imports due</span><strong>${reImportsDueCount}</strong></div>
+        <div class="rs-stat"><span>Active alerts</span><strong>${sidebarCounts.alerts}</strong></div>
+        <div class="rs-stat"><span>New leads</span><strong>${leads.filter((l) => l.leadStatus === "New").length}</strong></div>
+      </div>
+      <div class="rs-section">
+        <div class="rs-title">Revenue</div>
+        <div class="rs-stat"><span>This month</span><strong>${fmtMoney(monthRevenueCents)}</strong></div>
+        <div class="rs-stat"><span>All-time</span><strong>${fmtMoney(totalRevenueCents)}</strong></div>
+      </div>
+      <div class="rs-section">
+        <div class="rs-title">Quick Links</div>
+        <a class="rs-link" href="${GHL_CONVERSATIONS}" target="_blank" rel="noopener">SMS &amp; Email Inbox ↗</a>
+        <a class="rs-link" href="${GHL_TASKS}" target="_blank" rel="noopener">Tasks ↗</a>
+        <a class="rs-link" href="${GHL_CALENDARS}" target="_blank" rel="noopener">Calendar ↗</a>
+        <a class="rs-link" href="${GHL_PAYMENTS}" target="_blank" rel="noopener">Payments ↗</a>
+      </div>
+    </aside>
   </div>
+
+  <script>
+    // Client-side search filter (operates on rows with data-search attribute)
+    document.addEventListener("input", (e) => {
+      const t = e.target;
+      if (!(t instanceof HTMLInputElement) || t.id !== "search-input") return;
+      const q = t.value.trim().toLowerCase();
+      document.querySelectorAll("tr[data-search]").forEach((r) => {
+        const haystack = r.getAttribute("data-search") || "";
+        r.style.display = !q || haystack.includes(q) ? "" : "none";
+      });
+    });
+  </script>
 </body>
 </html>`;
 

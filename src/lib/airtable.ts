@@ -265,6 +265,40 @@ export function isClientStatus(status: string | null): boolean {
   return Boolean(status && CLIENT_STATUSES.has(status));
 }
 
+export async function getAllCreditReports(): Promise<CreditReport[]> {
+  const records = await getBase()("Credit Reports")
+    .select({ sort: [{ field: "Pull Date", direction: "desc" }] })
+    .all();
+  return records.map((r) => ({
+    id: r.id,
+    pullDate: str(r.get("Pull Date")),
+    reportSource: str(r.get("Report Source")),
+    tuScore: num(r.get("TransUnion Score")),
+    exScore: num(r.get("Experian Score")),
+    eqScore: num(r.get("Equifax Score")),
+    reportStatus: str(r.get("Report Status")),
+    reportNotes: str(r.get("Report Notes")),
+    leadIds: ids(r.get("Lead")),
+    accountIds: ids(r.get("Accounts")),
+    piiIssueIds: ids(r.get("Personal Info Issues")),
+    inquiryIds: ids(r.get("Inquiries")),
+  }));
+}
+
+export async function getAllPurchases(): Promise<Purchase[]> {
+  const records = await getBase()("Purchases")
+    .select({ sort: [{ field: "Paid At", direction: "desc" }] })
+    .all();
+  return records.map((r) => ({
+    id: r.id,
+    bookIds: ids(r.get("Book")),
+    leadIds: ids(r.get("Lead")),
+    paidAt: str(r.get("Paid At")),
+    stripeSessionId: str(r.get("Stripe Session ID")),
+    amountCents: num(r.get("Amount (cents)")),
+  }));
+}
+
 export async function upsertLeadByEmail(input: {
   email: string;
   name?: string | null;
