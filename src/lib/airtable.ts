@@ -242,6 +242,25 @@ export async function getLeadById(id: string): Promise<Lead | null> {
   }
 }
 
+export async function createLead(input: {
+  name: string;
+  email?: string | null;
+  phone?: string | null;
+  status?: string | null;
+  source?: string | null;
+}): Promise<string> {
+  const fields: Record<string, unknown> = {
+    "Lead Name": input.name,
+    "Lead Status": input.status ?? "New",
+  };
+  if (input.email)  fields["Email"]  = input.email;
+  if (input.phone)  fields["Phone"]  = input.phone;
+  if (input.source) fields["Source"] = input.source;
+
+  const created = await getBase()("Leads").create([{ fields: fields as FieldSet }]);
+  return created[0].id;
+}
+
 // Lead Status values that mean a Lead has graduated past intake.
 // Anything not in this set is treated as a pre-conversion lead.
 const CLIENT_STATUSES = new Set([

@@ -337,7 +337,7 @@ function renderClients(clients: EnrichedLead[], filter: string): string {
     <div class="toolbar">
       <input type="search" id="search-input" class="search-input" placeholder="Search by name or email..." />
       <div class="toolbar-actions">
-        <button class="action-btn" onclick="alert('Add Client form coming in Phase B — use GHL for now.')">+ Add Client</button>
+        <button class="action-btn" onclick="openAddModal('client')">+ Add Client</button>
         <button class="action-btn ghost" disabled title="Phase C">Mass Update</button>
         <button class="action-btn ghost" disabled title="Phase C">Quick Email</button>
         <button class="action-btn ghost" disabled title="Phase C">Export XLS</button>
@@ -387,7 +387,7 @@ function renderLeads(leads: EnrichedLead[], filter: string): string {
     <div class="toolbar">
       <input type="search" id="search-input" class="search-input" placeholder="Search by name or email..." />
       <div class="toolbar-actions">
-        <button class="action-btn" onclick="alert('Add Lead form coming in Phase B — use GHL for now.')">+ Add Lead</button>
+        <button class="action-btn" onclick="openAddModal('lead')">+ Add Lead</button>
         <button class="action-btn ghost" disabled title="Phase C">Mass Update</button>
         <button class="action-btn ghost" disabled title="Phase C">Quick Email</button>
         <button class="action-btn ghost" disabled title="Phase C">Export XLS</button>
@@ -703,6 +703,28 @@ export async function GET(request: Request) {
     .alert-text { flex: 1; font-size: 12px; color: var(--text-mid); }
     .alert-text strong { color: var(--white); }
     .alert-link { font-family: 'DM Mono', monospace; font-size: 9px; letter-spacing: 0.16em; color: var(--acid); text-transform: uppercase; }
+
+    /* ── ADD MODAL ── */
+    .modal { position: fixed; inset: 0; z-index: 100; display: flex; align-items: center; justify-content: center; }
+    .modal[hidden] { display: none; }
+    .modal-overlay { position: absolute; inset: 0; background: rgba(0,0,0,0.7); backdrop-filter: blur(8px); }
+    .modal-card { position: relative; background: #131313; border: 1px solid var(--border); border-radius: 12px; padding: 28px; width: 100%; max-width: 460px; box-shadow: 0 24px 60px rgba(0,0,0,0.6); }
+    .modal-eyebrow { font-family: 'DM Mono', monospace; font-size: 8px; letter-spacing: 0.28em; color: var(--acid); text-transform: uppercase; opacity: 0.65; margin-bottom: 8px; }
+    .modal-title { font-family: 'Bebas Neue', sans-serif; font-size: 26px; letter-spacing: 1.4px; margin-bottom: 4px; }
+    .modal-sub { font-family: 'DM Mono', monospace; font-size: 9px; letter-spacing: 0.06em; color: var(--text-dim); margin-bottom: 22px; line-height: 1.6; }
+    .modal-close { position: absolute; top: 14px; right: 14px; background: transparent; border: none; color: var(--text-dim); font-size: 22px; cursor: pointer; line-height: 1; }
+    .modal-close:hover { color: var(--white); }
+    .form-grid { display: flex; flex-direction: column; gap: 14px; }
+    .form-row label { display: block; font-family: 'DM Mono', monospace; font-size: 8px; letter-spacing: 0.22em; color: var(--text-dim); text-transform: uppercase; margin-bottom: 6px; }
+    .form-row input, .form-row select { width: 100%; background: rgba(255,255,255,0.03); border: 1px solid var(--border); border-radius: 6px; padding: 10px 12px; color: var(--white); font-family: 'Syne', sans-serif; font-size: 13px; }
+    .form-row input:focus, .form-row select:focus { outline: none; border-color: rgba(200,241,53,0.4); }
+    .form-row select { color-scheme: dark; }
+    .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+    .modal-btn { font-family: 'DM Mono', monospace; font-size: 9px; letter-spacing: 0.18em; text-transform: uppercase; padding: 9px 16px; border-radius: 6px; cursor: pointer; }
+    .modal-btn.cancel { background: transparent; border: 1px solid var(--border); color: var(--text-mid); }
+    .modal-btn.cancel:hover { color: var(--white); border-color: rgba(255,255,255,0.2); }
+    .modal-btn.submit { background: var(--acid); border: 1px solid var(--acid); color: var(--black); font-weight: 700; }
+    .modal-btn.submit:hover { opacity: 0.9; }
   </style>
 </head>
 <body>
@@ -770,6 +792,59 @@ export async function GET(request: Request) {
     </aside>
   </div>
 
+  <div id="add-modal" class="modal" hidden>
+    <div class="modal-overlay" onclick="closeAddModal()"></div>
+    <div class="modal-card">
+      <button type="button" class="modal-close" onclick="closeAddModal()" aria-label="Close">×</button>
+      <div class="modal-eyebrow" id="modal-eyebrow">New Record</div>
+      <h2 class="modal-title" id="modal-title">Add New Lead</h2>
+      <p class="modal-sub">Creates a record in Airtable. Status defaults to <span id="modal-default-status-label">New</span> — change below if needed.</p>
+      <form action="/api/admin/leads" method="POST" class="form-grid">
+        <div class="form-row">
+          <label for="form-name">Name</label>
+          <input type="text" id="form-name" name="name" required placeholder="First Last" autocomplete="name" />
+        </div>
+        <div class="form-row">
+          <label for="form-email">Email</label>
+          <input type="email" id="form-email" name="email" placeholder="name@example.com" autocomplete="email" />
+        </div>
+        <div class="form-row">
+          <label for="form-phone">Phone</label>
+          <input type="tel" id="form-phone" name="phone" placeholder="(555) 555-5555" autocomplete="tel" />
+        </div>
+        <div class="form-row">
+          <label for="form-status">Status</label>
+          <select id="form-status" name="status">
+            <optgroup label="Lead">
+              <option value="New">New</option>
+              <option value="Qualified">Qualified</option>
+              <option value="Hot">Hot</option>
+              <option value="Attempting Contact">Attempting Contact</option>
+              <option value="Unqualified">Unqualified</option>
+              <option value="Converted">Converted</option>
+            </optgroup>
+            <optgroup label="Client">
+              <option value="Onboarding">Onboarding</option>
+              <option value="Active">Active</option>
+              <option value="Service Started">Service Started</option>
+              <option value="Active Dispute">Active Dispute</option>
+              <option value="Completed">Completed</option>
+              <option value="On Hold">On Hold</option>
+            </optgroup>
+          </select>
+        </div>
+        <div class="form-row">
+          <label for="form-source">Source <span style="opacity:0.5;">— optional</span></label>
+          <input type="text" id="form-source" name="source" placeholder="Referral, Instagram, GHL form, etc." />
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="modal-btn cancel" onclick="closeAddModal()">Cancel</button>
+          <button type="submit" class="modal-btn submit">Create Record</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <script>
     // Client-side search filter (operates on rows with data-search attribute)
     document.addEventListener("input", (e) => {
@@ -780,6 +855,34 @@ export async function GET(request: Request) {
         const haystack = r.getAttribute("data-search") || "";
         r.style.display = !q || haystack.includes(q) ? "" : "none";
       });
+    });
+
+    // Add Lead / Add Client modal
+    function openAddModal(kind) {
+      const modal = document.getElementById("add-modal");
+      const title = document.getElementById("modal-title");
+      const eyebrow = document.getElementById("modal-eyebrow");
+      const status = document.getElementById("form-status");
+      const defaultLabel = document.getElementById("modal-default-status-label");
+      if (kind === "client") {
+        title.textContent = "Add New Client";
+        eyebrow.textContent = "New Client";
+        status.value = "Onboarding";
+        defaultLabel.textContent = "Onboarding";
+      } else {
+        title.textContent = "Add New Lead";
+        eyebrow.textContent = "New Lead";
+        status.value = "New";
+        defaultLabel.textContent = "New";
+      }
+      modal.hidden = false;
+      setTimeout(() => document.getElementById("form-name").focus(), 50);
+    }
+    function closeAddModal() {
+      document.getElementById("add-modal").hidden = true;
+    }
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") closeAddModal();
     });
   </script>
 </body>
