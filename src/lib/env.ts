@@ -20,6 +20,8 @@ const envSchema = z.object({
   N8N_WEBHOOK_SECRET: z.string().optional(),
   // Internal API key for ingest-report endpoint
   INTERNAL_API_KEY: z.string().min(1),
+  // Public portal URL used in transactional emails (defaults to AUTH_URL if unset)
+  PORTAL_URL: z.string().url().optional(),
 });
 
 export const env = envSchema.parse(process.env);

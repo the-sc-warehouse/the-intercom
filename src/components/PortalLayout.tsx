@@ -64,6 +64,20 @@ const NAV_ITEMS: { section: string; links: NavLink[] }[] = [
       },
     ],
   },
+  {
+    section: "Library",
+    links: [
+      {
+        href: "/portal/resources",
+        label: "Books & Resources",
+        icon: (
+          <svg viewBox="0 0 16 16" className="w-[14px] h-[14px] stroke-current fill-none" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M2 3a1 1 0 011-1h4a2 2 0 012 2v9a2 2 0 00-2-2H2zM14 3a1 1 0 00-1-1H9a2 2 0 00-2 2v9a2 2 0 012-2h5z" />
+          </svg>
+        ),
+      },
+    ],
+  },
 ];
 
 export function PortalLayout({ clientName, clientEmail, pathBadge, children, onSignOut }: Props) {

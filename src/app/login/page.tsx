@@ -2,15 +2,26 @@ import { signIn } from "@/lib/auth";
 import { redirect } from "next/navigation";
 import { auth } from "@/lib/auth";
 
+// Only allow internal portal paths as redirect targets, so a malicious
+// ?next=https://evil.example can't hijack the post-sign-in redirect.
+function safeRedirect(next: string | undefined): string {
+  if (!next) return "/portal";
+  if (next.startsWith("/") && !next.startsWith("//")) return next;
+  return "/portal";
+}
+
 export default async function LoginPage({
   searchParams,
 }: {
-  searchParams: Promise<{ error?: string }>;
+  searchParams: Promise<{ error?: string; email?: string; next?: string }>;
 }) {
   const session = await auth();
-  if (session) redirect("/portal");
+  const params = await searchParams;
+  const redirectTo = safeRedirect(params.next);
 
-  const { error } = await searchParams;
+  if (session) redirect(redirectTo);
+
+  const { error, email: prefillEmail } = params;
 
   return (
     <main className="min-h-screen flex items-center justify-center px-4">
@@ -36,14 +47,16 @@ export default async function LoginPage({
             "use server";
             await signIn("resend", {
               email: formData.get("email"),
-              redirectTo: "/portal",
+              redirectTo: safeRedirect(String(formData.get("next") ?? "")),
             });
           }}
           className="space-y-4"
         >
+          <input type="hidden" name="next" value={redirectTo} />
           <input
             type="email"
             name="email"
+            defaultValue={prefillEmail ?? ""}
             placeholder="your@email.com"
             required
             className="w-full bg-surface border border-white/10 text-fg font-mono text-sm px-4 py-3 rounded focus:outline-none focus:border-accent placeholder:text-muted"

@@ -218,6 +218,134 @@ export async function getLeadByEmail(email: string) {
   };
 }
 
+export async function upsertLeadByEmail(input: {
+  email: string;
+  name?: string | null;
+  phone?: string | null;
+}): Promise<{ id: string; isNew: boolean }> {
+  const existing = await getLeadByEmail(input.email);
+  if (existing) return { id: existing.id, isNew: false };
+
+  const fields: Record<string, unknown> = {
+    "Email": input.email,
+    "Lead Status": "Ebook Buyer",
+  };
+  if (input.name)  fields["Lead Name"] = input.name;
+  if (input.phone) fields["Phone"]     = input.phone;
+
+  const created = await getBase()("Leads").create([{ fields: fields as FieldSet }]);
+  return { id: created[0].id, isNew: true };
+}
+
+// ─── BOOKS / PURCHASES ──────────────────────────────────────────────────────
+
+export type Book = {
+  id: string;
+  slug: string;
+  title: string;
+  priceCents: number | null;
+  r2Key: string | null;
+  stripeProductId: string | null;
+  stripePaymentLink: string | null;
+};
+
+export type Purchase = {
+  id: string;
+  bookIds: string[];
+  leadIds: string[];
+  paidAt: string | null;
+  stripeSessionId: string | null;
+  amountCents: number | null;
+};
+
+function bookFromRecord(r: { id: string; get: (f: string) => unknown }): Book {
+  return {
+    id: r.id,
+    slug: str(r.get("Slug")) ?? "",
+    title: str(r.get("Title")) ?? "",
+    priceCents: num(r.get("Price (cents)")),
+    r2Key: str(r.get("R2 Key")),
+    stripeProductId: str(r.get("Stripe Product ID")),
+    stripePaymentLink: str(r.get("Stripe Payment Link")),
+  };
+}
+
+export async function getAllBooks(): Promise<Book[]> {
+  const records = await getBase()("Books").select().all();
+  return records.map(bookFromRecord);
+}
+
+export async function getBookBySlug(slug: string): Promise<Book | null> {
+  const records = await getBase()("Books")
+    .select({ filterByFormula: `{Slug} = "${slug}"`, maxRecords: 1 })
+    .all();
+  if (!records.length) return null;
+  return bookFromRecord(records[0]);
+}
+
+export async function getBooksBySlugs(slugs: string[]): Promise<Book[]> {
+  if (!slugs.length) return [];
+  const formula = `OR(${slugs.map((s) => `{Slug}="${s}"`).join(",")})`;
+  const records = await getBase()("Books").select({ filterByFormula: formula }).all();
+  return records.map(bookFromRecord);
+}
+
+export async function getBooksByIds(recordIds: string[]): Promise<Book[]> {
+  if (!recordIds.length) return [];
+  const records = await getBase()("Books")
+    .select({ filterByFormula: recordIdFormula(recordIds) })
+    .all();
+  return records.map(bookFromRecord);
+}
+
+export async function recordPurchase(input: {
+  leadId: string;
+  bookId: string;
+  paidAt: string;
+  stripeSessionId: string;
+  amountCents: number;
+}): Promise<string> {
+  const created = await getBase()("Purchases").create([
+    {
+      fields: {
+        "Lead":              [input.leadId],
+        "Book":              [input.bookId],
+        "Paid At":           input.paidAt,
+        "Stripe Session ID": input.stripeSessionId,
+        "Amount (cents)":    input.amountCents,
+      } as FieldSet,
+    },
+  ]);
+  return created[0].id;
+}
+
+export async function getPurchasesByLead(leadId: string): Promise<Purchase[]> {
+  const records = await getBase()("Purchases")
+    .select({ sort: [{ field: "Paid At", direction: "desc" }] })
+    .all();
+
+  return records
+    .filter((r) => (r.get("Lead") as string[] | undefined)?.includes(leadId))
+    .map((r) => ({
+      id: r.id,
+      bookIds: ids(r.get("Book")),
+      leadIds: ids(r.get("Lead")),
+      paidAt: str(r.get("Paid At")),
+      stripeSessionId: str(r.get("Stripe Session ID")),
+      amountCents: num(r.get("Amount (cents)")),
+    }));
+}
+
+export async function purchaseExistsForSession(stripeSessionId: string): Promise<boolean> {
+  const records = await getBase()("Purchases")
+    .select({
+      filterByFormula: `{Stripe Session ID} = "${stripeSessionId}"`,
+      maxRecords: 1,
+    })
+    .all();
+  return records.length > 0;
+}
+
 function chunk<T>(arr: T[], n: number): T[][] {
   const out: T[][] = [];
   for (let i = 0; i < arr.length; i += n) out.push(arr.slice(i, i + n));
