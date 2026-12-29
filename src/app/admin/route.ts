@@ -8,6 +8,10 @@ import {
   type CreditReport,
   type Purchase,
 } from "@/lib/airtable";
+import { AGENTS, getAgentStatus } from "@/lib/n8n";
+import { listMemories, type MemoryNote } from "@/lib/memory";
+import { EMAIL_TEMPLATES } from "@/lib/emailTemplates";
+import { getAllDialerLeads, type DialerLead } from "@/lib/dialerDb";
 
 const GHL_LOC           = "JIlTVRKFYNiqmZJ6oXfh";
 const GHL_CONTACTS      = `https://app.gohighlevel.com/v2/location/${GHL_LOC}/contacts/smart_list/all`;
@@ -42,6 +46,10 @@ function fmtMoney(cents: number): string {
 
 function daysBetween(from: string, to: string): number {
   return Math.floor((new Date(to).getTime() - new Date(from).getTime()) / 86400000);
+}
+
+function escapeHtml(s: string): string {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
 function statusBadge(status: string | null): string {
@@ -503,6 +511,134 @@ function renderAlerts(opts: {
   `;
 }
 
+function renderAgents(statuses: Map<string, { active: boolean; systemMessage: string | null }>): string {
+  return `
+    <div class="section">
+      <div class="section-head"><div class="section-title">eVA Agents</div><span class="section-meta">${AGENTS.length} specialists</span></div>
+      <p class="section-blurb">What each automation specialist does and, for the ones that run on AI, the exact instructions it's using right now. Saving here writes straight back to n8n.</p>
+      <div class="agent-grid">
+        ${AGENTS.map((a) => {
+          const status = statuses.get(a.id);
+          const live = status?.active ?? false;
+          return `
+          <div class="agent-card">
+            <div class="agent-head">
+              <span class="agent-label">${a.label}</span>
+              <span class="badge ${live ? "badge-green" : "badge-dim"}">${live ? "Live" : "Off / Unreachable"}</span>
+            </div>
+            <div class="agent-blurb">${a.blurb}</div>
+            ${a.hasPrompt ? `
+              <form action="/api/admin/agents" method="POST" class="agent-form">
+                <input type="hidden" name="agentId" value="${a.id}" />
+                <textarea name="systemMessage" class="agent-textarea" rows="8">${escapeHtml(status?.systemMessage ?? "")}</textarea>
+                <div class="modal-actions" style="margin-top:10px;justify-content:flex-end;">
+                  <button type="submit" class="action-btn">Save</button>
+                </div>
+              </form>
+            ` : `<div class="agent-fixed">Fixed logic — no prompt to edit.</div>`}
+          </div>
+        `;
+        }).join("")}
+      </div>
+    </div>
+  `;
+}
+
+function renderMemory(notes: MemoryNote[]): string {
+  const typeBadge: Record<string, string> = { user: "badge-blue", feedback: "badge-orange", project: "badge-acid", reference: "badge-green" };
+  return `
+    <div class="section">
+      <div class="section-head"><div class="section-title">eVA Memory</div><span class="section-meta">${notes.length} notes</span></div>
+      <p class="section-blurb">Everything Claude has saved about your business across sessions — read-only here. There's no "session ID" stored in these files, only name, description, type, and when it was last touched, so that's all that's shown.</p>
+      <div class="mem-grid">
+        ${notes.length === 0 ? `<div class="empty">No memory notes found.</div>` : notes.map((n) => `
+          <div class="mem-card" id="mem-${n.slug}">
+            <div class="mem-card-head">
+              <span class="badge ${typeBadge[n.type] ?? "badge-dim"}">${n.type || "—"}</span>
+              <span class="mem-modified">${n.modified ? n.modified.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : "—"}</span>
+            </div>
+            <div class="mem-name">${n.name}</div>
+            <div class="mem-desc">${n.description}</div>
+            <div class="mem-body">${n.bodyHtml}</div>
+          </div>
+        `).join("")}
+      </div>
+    </div>
+  `;
+}
+
+function renderEmailTemplates(): string {
+  return `
+    <div class="section">
+      <div class="section-head"><div class="section-title">Client Email Templates</div><span class="section-meta">${EMAIL_TEMPLATES.length} templates · credit repair</span></div>
+      <p class="section-blurb">Branded HTML emails for GHL automation, stored on the K: drive at <code class="td-mono">lib/email-templates/</code>. This app doesn't send these — paste the raw HTML into the matching GHL email template.</p>
+      <div class="tmpl-grid">
+        ${EMAIL_TEMPLATES.map((t) => `
+          <div class="tmpl-card">
+            <div class="tmpl-head">
+              <span class="tmpl-id">${t.id}</span>
+              <span class="tmpl-subject">${t.subject}</span>
+            </div>
+            <div class="tmpl-heading">${t.heading}</div>
+            <div class="tmpl-trigger">${t.trigger}</div>
+            <details class="tmpl-preview">
+              <summary>Preview</summary>
+              <iframe src="/admin/email-templates/${t.file}" loading="lazy"></iframe>
+            </details>
+          </div>
+        `).join("")}
+      </div>
+    </div>
+  `;
+}
+
+function dialerStatusBadge(status: string): string {
+  const s = status.toLowerCase();
+  const cls = s === "contacted" ? "badge-blue"
+    : s === "interested" ? "badge-acid"
+    : s === "converted" ? "badge-green"
+    : s === "no answer" || s === "callback" ? "badge-orange"
+    : s === "dead" ? "badge-red"
+    : "badge-dim";
+  return `<span class="badge ${cls}">${status}</span>`;
+}
+
+function renderDialer(leads: DialerLead[]): string {
+  return `
+    <p class="section-blurb">Leads to call, stored separately from the Airtable Leads/Clients tabs on purpose — this console isn't on Airtable or GHL. Calls place through your desktop softphone; "Call" just hands it the number.</p>
+    <div class="toolbar">
+      <input type="search" id="search-input" class="search-input" placeholder="Search by name, email, or phone..." />
+      <div class="toolbar-actions">
+        <button class="action-btn" onclick="openDialerModal()">+ Add Lead</button>
+      </div>
+    </div>
+    <div class="section">
+      <table id="dialer-table">
+        <thead>
+          <tr>
+            <th>Name</th>
+            <th>Phone</th>
+            <th>Email</th>
+            <th>Address</th>
+            <th>Status</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>${leads.map((l) => `
+          <tr data-search="${l.name.toLowerCase()} ${(l.email ?? "").toLowerCase()} ${(l.phone ?? "").toLowerCase()}">
+            <td><div class="td-name">${l.name}</div>${l.notes ? `<div class="td-email">${l.notes}</div>` : ""}</td>
+            <td class="td-mono">${l.phone ?? "—"}</td>
+            <td class="td-mono">${l.email ?? "—"}</td>
+            <td>${[l.address, l.city, l.state].filter(Boolean).join(", ") || "—"}</td>
+            <td>${dialerStatusBadge(l.status)}</td>
+            <td>${l.phone ? `<a href="tel:${l.phone.replace(/[^+\d]/g, "")}" class="action-btn">Call →</a>` : ""}</td>
+          </tr>
+        `).join("") || `<tr><td colspan="6" class="empty">No leads in the dialer yet</td></tr>`}</tbody>
+      </table>
+    </div>
+  `;
+}
+
 // ─── MAIN ROUTE ─────────────────────────────────────────────────────────────
 
 export async function GET(request: Request) {
@@ -515,10 +651,13 @@ export async function GET(request: Request) {
   const filter = url.searchParams.get("filter") ?? "all";
   const subTab = url.searchParams.get("sub") ?? "all";
 
-  const [allLeadsRaw, reports, purchases] = await Promise.all([
+  const [allLeadsRaw, reports, purchases, agentStatuses, memoryNotes, dialerLeads] = await Promise.all([
     getAllLeads().catch((err) => { console.error("[admin] getAllLeads:", err); return [] as Lead[]; }),
     getAllCreditReports().catch((err) => { console.error("[admin] getAllCreditReports:", err); return [] as CreditReport[]; }),
     getAllPurchases().catch((err) => { console.error("[admin] getAllPurchases:", err); return [] as Purchase[]; }),
+    tab === "agents" ? getAgentStatus() : Promise.resolve(new Map()),
+    tab === "memory" ? listMemories() : Promise.resolve([] as MemoryNote[]),
+    tab === "dialer" ? getAllDialerLeads().catch((err) => { console.error("[admin] getAllDialerLeads:", err); return [] as DialerLead[]; }) : Promise.resolve([] as DialerLead[]),
   ]);
 
   const allLeads = enrichLeads(allLeadsRaw, reports);
@@ -541,6 +680,10 @@ export async function GET(request: Request) {
   else if (tab === "messages") body = renderMessages(subTab);
   else if (tab === "tasks")    body = renderTasks();
   else if (tab === "alerts")   body = renderAlerts({ clients, leads });
+  else if (tab === "agents")   body = renderAgents(agentStatuses as Map<string, { active: boolean; systemMessage: string | null }>);
+  else if (tab === "memory")   body = renderMemory(memoryNotes as MemoryNote[]);
+  else if (tab === "templates") body = renderEmailTemplates();
+  else if (tab === "dialer")   body = renderDialer(dialerLeads);
   else                         body = renderDashboard({ clients, leads, totalRevenueCents, monthRevenueCents, purchasesThisMonth: monthPurchases.length, reImportsDueCount });
 
   const tabTitle = tab === "clients" ? "Clients"
@@ -548,6 +691,10 @@ export async function GET(request: Request) {
     : tab === "messages" ? "Communications Center"
     : tab === "tasks" ? "Tasks & Reminders"
     : tab === "alerts" ? "Alert Notifications"
+    : tab === "agents" ? "eVA Agents"
+    : tab === "memory" ? "eVA Memory"
+    : tab === "templates" ? "Email Templates"
+    : tab === "dialer" ? "Dialer"
     : "Dashboard";
 
   const html = `<!DOCTYPE html>
@@ -659,6 +806,41 @@ export async function GET(request: Request) {
     .badge-acid  { color: var(--acid); border-color: rgba(200,241,53,0.4); background: rgba(200,241,53,0.06); }
     .badge-red   { color: var(--red); border-color: rgba(239,68,68,0.4); background: rgba(239,68,68,0.06); }
     .badge-dim   { color: var(--text-mid); border-color: var(--border); }
+    .badge-orange { color: var(--orange); border-color: rgba(249,115,22,0.4); background: rgba(249,115,22,0.06); }
+
+    .section-blurb { color: var(--text-mid); font-size: 13px; line-height: 1.7; margin-bottom: 18px; }
+
+    .agent-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 14px; }
+    .agent-card { background: rgba(255,255,255,0.02); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+    .agent-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+    .agent-label { font-family: 'Bebas Neue', sans-serif; font-size: 18px; letter-spacing: 1px; }
+    .agent-blurb { font-size: 12px; color: var(--text-mid); line-height: 1.6; margin-bottom: 12px; }
+    .agent-fixed { font-family: 'DM Mono', monospace; font-size: 10px; color: var(--text-ghost); letter-spacing: 0.08em; padding: 8px 0; }
+    .agent-textarea { width: 100%; background: rgba(0,0,0,0.3); border: 1px solid var(--border); border-radius: 6px; padding: 10px; color: var(--white); font-family: 'DM Mono', monospace; font-size: 11px; line-height: 1.6; resize: vertical; }
+    .agent-textarea:focus { outline: none; border-color: rgba(200,241,53,0.4); }
+
+    .mem-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 14px; }
+    .mem-card { background: rgba(255,255,255,0.02); border: 1px solid var(--border); border-radius: 10px; padding: 16px; scroll-margin-top: 24px; }
+    .mem-card-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+    .mem-modified { font-family: 'DM Mono', monospace; font-size: 9px; color: var(--text-ghost); letter-spacing: 0.08em; }
+    .mem-name { font-family: 'Bebas Neue', sans-serif; font-size: 18px; letter-spacing: 1px; margin-bottom: 4px; }
+    .mem-desc { font-size: 11px; color: var(--text-dim); margin-bottom: 10px; line-height: 1.5; }
+    .mem-body { font-size: 12px; color: var(--text-mid); line-height: 1.7; }
+    .mem-body p { margin-bottom: 8px; }
+    .mem-list { margin: 0 0 8px 16px; }
+    .mem-list li { margin-bottom: 4px; }
+    .wiki-link { color: var(--acid); opacity: 0.8; }
+    .md-link-dead { color: var(--text-dim); }
+
+    .tmpl-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 14px; }
+    .tmpl-card { background: rgba(255,255,255,0.02); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+    .tmpl-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+    .tmpl-id { font-family: 'DM Mono', monospace; font-size: 10px; color: var(--acid); border: 1px solid rgba(200,241,53,0.3); border-radius: 4px; padding: 2px 6px; }
+    .tmpl-subject { font-family: 'DM Mono', monospace; font-size: 10px; color: var(--text-dim); }
+    .tmpl-heading { font-family: 'Bebas Neue', sans-serif; font-size: 18px; letter-spacing: 1px; margin-bottom: 4px; }
+    .tmpl-trigger { font-size: 11px; color: var(--text-mid); margin-bottom: 10px; line-height: 1.5; }
+    .tmpl-preview summary { font-family: 'DM Mono', monospace; font-size: 9px; letter-spacing: 0.16em; text-transform: uppercase; color: var(--acid); cursor: pointer; }
+    .tmpl-preview iframe { width: 100%; height: 420px; border: 1px solid var(--border); border-radius: 8px; margin-top: 10px; background: #0a0a0a; }
 
     .stage-wrap { min-width: 140px; }
     .stage-bar { height: 4px; background: rgba(255,255,255,0.06); border-radius: 2px; overflow: hidden; }
@@ -740,10 +922,18 @@ export async function GET(request: Request) {
         <a href="/admin?tab=clients"   class="sb-link ${tab === "clients" ? "active" : ""}">Clients <span class="sb-count">${clients.length}</span></a>
         <a href="/admin?tab=leads"     class="sb-link ${tab === "leads" ? "active" : ""}">Leads <span class="sb-count">${leads.length}</span></a>
 
+        <div class="sb-section">Calling</div>
+        <a href="/admin?tab=dialer"    class="sb-link ${tab === "dialer" ? "active" : ""}">Dialer <span class="sb-count">${dialerLeads.length}</span></a>
+
         <div class="sb-section">Communications</div>
         <a href="/admin?tab=messages"  class="sb-link ${tab === "messages" ? "active" : ""}">Messages</a>
         <a href="/admin?tab=tasks"     class="sb-link ${tab === "tasks" ? "active" : ""}">Tasks &amp; Reminders</a>
         <a href="/admin?tab=alerts"    class="sb-link ${tab === "alerts" ? "active" : ""}">Alerts <span class="sb-count">${sidebarCounts.alerts}</span></a>
+
+        <div class="sb-section">eVA</div>
+        <a href="/admin?tab=agents"   class="sb-link ${tab === "agents" ? "active" : ""}">Agents <span class="sb-count">${AGENTS.length}</span></a>
+        <a href="/admin?tab=memory"   class="sb-link ${tab === "memory" ? "active" : ""}">Memory</a>
+        <a href="/admin?tab=templates" class="sb-link ${tab === "templates" ? "active" : ""}">Email Templates</a>
 
         <div class="sb-section">External (GHL)</div>
         <a href="${GHL_CONTACTS}"      target="_blank" rel="noopener" class="sb-link">Contacts <span class="sb-arrow">↗</span></a>
@@ -845,6 +1035,46 @@ export async function GET(request: Request) {
     </div>
   </div>
 
+  <div id="dialer-modal" class="modal" hidden>
+    <div class="modal-overlay" onclick="closeDialerModal()"></div>
+    <div class="modal-card">
+      <button type="button" class="modal-close" onclick="closeDialerModal()" aria-label="Close">×</button>
+      <div class="modal-eyebrow">New Dialer Lead</div>
+      <h2 class="modal-title">Add Lead</h2>
+      <p class="modal-sub">Creates a record in the Dialer's own database (not Airtable).</p>
+      <form action="/api/admin/dialer-leads" method="POST" class="form-grid">
+        <div class="form-row">
+          <label for="dl-name">Name</label>
+          <input type="text" id="dl-name" name="name" required placeholder="First Last" autocomplete="name" />
+        </div>
+        <div class="form-row">
+          <label for="dl-phone">Phone</label>
+          <input type="tel" id="dl-phone" name="phone" placeholder="(555) 555-5555" autocomplete="tel" />
+        </div>
+        <div class="form-row">
+          <label for="dl-email">Email</label>
+          <input type="email" id="dl-email" name="email" placeholder="name@example.com" autocomplete="email" />
+        </div>
+        <div class="form-row">
+          <label for="dl-address">Address</label>
+          <input type="text" id="dl-address" name="address" placeholder="123 Main St" autocomplete="street-address" />
+        </div>
+        <div class="form-row">
+          <label for="dl-city">City</label>
+          <input type="text" id="dl-city" name="city" placeholder="Detroit" autocomplete="address-level2" />
+        </div>
+        <div class="form-row">
+          <label for="dl-state">State</label>
+          <input type="text" id="dl-state" name="state" placeholder="MI" autocomplete="address-level1" />
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="modal-btn cancel" onclick="closeDialerModal()">Cancel</button>
+          <button type="submit" class="modal-btn submit">Create Record</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <script>
     // Client-side search filter (operates on rows with data-search attribute)
     document.addEventListener("input", (e) => {
@@ -881,8 +1111,15 @@ export async function GET(request: Request) {
     function closeAddModal() {
       document.getElementById("add-modal").hidden = true;
     }
+    function openDialerModal() {
+      document.getElementById("dialer-modal").hidden = false;
+      setTimeout(() => document.getElementById("dl-name").focus(), 50);
+    }
+    function closeDialerModal() {
+      document.getElementById("dialer-modal").hidden = true;
+    }
     document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") closeAddModal();
+      if (e.key === "Escape") { closeAddModal(); closeDialerModal(); }
     });
   </script>
 </body>
